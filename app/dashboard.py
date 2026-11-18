@@ -57,6 +57,7 @@ def create_dashboard_router(
     client: BybitClient,
     runtime: RuntimeConfig,
     scan_settings: ScanSettings | None = None,
+    alerts=None,
 ) -> APIRouter:
     secret = settings.dashboard_password or settings.webhook_secret
     router = APIRouter()
@@ -115,6 +116,9 @@ def create_dashboard_router(
         payload = runtime.to_dict()
         payload["testnet"] = settings.bybit_testnet
         payload["coin"] = "USDT"
+        # Why recent alerts were refused. TradingView only ever says "400 Bad
+        # Request", so without this the reason is only in Railway's log.
+        payload["last_alerts"] = alerts.recent(5) if alerts is not None else []
 
         # Live account data fails soft: the tunables above still render even if
         # Bybit is unreachable, and the UI shows a clear "unavailable" banner.

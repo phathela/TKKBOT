@@ -94,12 +94,30 @@ class BybitClient:
             return None
 
     def get_balance(self, coin: str = "USDT") -> float:
+        """Wallet balance for ``coin``; ``0.0`` means the account really holds none.
+
+        Raises ``BybitError`` when the read fails. Returning ``0.0`` on failure
+        used to turn an unreadable wallet into a zero-sized order, which surfaced
+        as "Qty rounds to zero at the lot step" — a message that sends the reader
+        to look at lot sizes when the wallet is the thing that could not be read.
+        """
         try:
             resp = self.session.get_wallet_balance(accountType="UNIFIED", coin=coin)
-            return float(resp["result"]["list"][0]["coin"][0]["walletBalance"])
-        except Exception:  # noqa: BLE001
-            logger.exception("Failed to fetch wallet balance")
-            return 0.0
+        except Exception as e:  # noqa: BLE001
+            raise BybitError(f"get_wallet_balance failed for {coin}: {e}") from e
+
+        rows = ((resp or {}).get("result") or {}).get("list") or []
+        fallback = None
+        for row in rows:
+            for entry in (row or {}).get("coin") or []:
+                value = entry.get("walletBalance")
+                if fallback is None:
+                    fallback = value
+                # Prefer the entry that names the coin we asked about, but keep
+                # the first value as a fallback for responses that omit it.
+                if str(entry.get("coin") or "").upper() == coin.upper():
+                    return float(value or 0.0)
+        return float(fallback or 0.0)
 
     def get_position(self, symbol: str) -> dict | None:
         """Return the current one-way position for ``symbol``, or None when flat.

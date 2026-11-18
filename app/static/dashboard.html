@@ -175,6 +175,7 @@
     </header>
 
     <div id="banners"></div>
+    <div id="alertHistory"></div>
 
     <section class="sect">
       <div class="secthd">
@@ -573,6 +574,33 @@ function renderLive(s) {
   setLiveNotice(s.live_status === "ok"
     ? "Stop-loss shown is the live one on the exchange. Changing SL % above only affects the next entry."
     : "");
+  renderAlertHistory(s);
+}
+// Why the last alerts did or did not trade. TradingView only ever reports
+// "400 Bad Request", so this is the only place the reason is visible without
+// opening Railway's log.
+function renderAlertHistory(s) {
+  const el = $("alertHistory");
+  if (!el) return;
+  const rows = s.last_alerts || [];
+  if (!rows.length) { el.innerHTML = ""; return; }
+  const items = rows.map(a => {
+    const bad = Number(a.status) >= 400;
+    const cls = bad ? "down" : (a.ok ? "up" : "");
+    const who = [a.symbol, a.side].filter(Boolean).join(" ");
+    const bits = [esc(fmtClock(a.at))];
+    if (who) bits.push(esc(who));
+    if (a.action) bits.push(esc(a.action));
+    if (a.qty !== null && a.qty !== undefined) bits.push("qty " + esc(a.qty));
+    if (a.qty_source) bits.push(esc(a.qty_source));
+    return `<div class="kv">
+        <span class="mono ${cls}">${esc(a.status)}</span>
+        <span class="muted mono">${bits.join(" · ")}</span>
+      </div>
+      ${a.message ? `<div class="hint ${bad ? "err" : ""}">${esc(a.message)}</div>` : ""}`;
+  }).join("");
+  el.innerHTML = `<div class="card"><h2>Recent alerts</h2>${items}
+    <p class="hint">Newest first. A rejected alert never reached Bybit.</p></div>`;
 }
 function fmtPrice(v) {
   return v ? Number(v).toLocaleString("en-US", {maximumFractionDigits: 2}) : "—";

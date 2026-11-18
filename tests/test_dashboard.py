@@ -305,3 +305,33 @@ def test_enabling_trading_while_locked_is_refused_not_silently_ignored(tmp_path)
     assert "TRADING_ENABLED" in resp.json()["detail"]
     assert tc.get("/api/dashboard/state").json()["trading_enabled"] is False
 
+
+# ---- the dashboard shows why alerts were refused ---------------------------
+
+
+def test_state_starts_with_an_empty_alert_log(tmp_path):
+    tc, _ = build_app(tmp_path / "cfg.json")
+    login(tc)
+    assert tc.get("/api/dashboard/state").json()["last_alerts"] == []
+
+
+def test_a_rejected_alert_is_explained_on_the_dashboard(tmp_path):
+    """A wrong secret is refused before any Bybit call, and still explained."""
+    tc, _ = build_app(tmp_path / "cfg.json")
+    login(tc)
+    resp = tc.post("/webhook/tradingview",
+                   json={"secret": "wrong", "symbol": "BTCUSDT", "side": "buy"})
+    assert resp.status_code == 401
+    record = tc.get("/api/dashboard/state").json()["last_alerts"][0]
+    assert record["status"] == 401
+    assert "Unauthorized" in record["message"]
+
+
+def test_the_alert_log_never_carries_the_secret(tmp_path):
+    tc, _ = build_app(tmp_path / "cfg.json")
+    login(tc)
+    tc.post("/webhook/tradingview",
+            json={"secret": PASSWORD, "symbol": "BTCUSDT", "side": "nonsense"})
+    assert PASSWORD not in tc.get("/api/dashboard/state").text
+
+

@@ -43,6 +43,12 @@ Open `https://<project>.up.railway.app/dashboard` and sign in with `DASHBOARD_PA
 (or `WEBHOOK_SECRET` if that is unset). The page reads top-down in four sections — what is
 running, what is open, what was scanned, then what to add:
 
+- **Recent alerts** (top of the page, once an alert has arrived) — the last five webhook
+  outcomes with the reason each one was refused or suppressed, e.g.
+  `400 · 11:53 IRYSUSDT buy — Qty 100 is $1.71 notional, below Bybit's $5.00 minimum …`.
+  TradingView only ever reports *400 Bad Request*, so this panel is the fastest way to see
+  **why** an alert did not trade — no need to open Railway's log.
+
 - **Bot now trading** — the settings that apply to every trade the bot opens, live and without
   a redeploy:
   - **Trading on/off** kill switch. It can always turn trading **off**; it can only turn it
@@ -224,7 +230,7 @@ app/
                       close, alert-template, opportunities)
   static/dashboard.html  Self-contained dashboard front-end (no build step)
 scanner/              Informational market scanner: providers, scoring, LLM, storage, API
-tests/                pytest suite (399 tests)
+tests/                pytest suite (413 tests)
 Procfile           web: uvicorn app.main:app --port $PORT
 runtime.txt        Python 3.12
 railway.json       Railway deploy config (healthcheck on /health)
@@ -373,7 +379,7 @@ curl -X POST http://localhost:8000/webhook/tradingview ^
   -d "{\"secret\":\"YOUR_SECRET\",\"symbol\":\"BTCUSDT\",\"side\":\"buy\",\"qty\":0.001,\"leverage\":5}"
 ```
 
-Run tests: `pytest -q` (399 tests, no real API calls).
+Run tests: `pytest -q` (413 tests, no real API calls).
 
 ## 6. Going live — checklist
 

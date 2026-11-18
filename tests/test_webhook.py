@@ -660,3 +660,51 @@ def test_env_kill_switch_beats_a_persisted_on_switch(tmp_path):
     assert resp.status_code == 503
     assert client.orders == []
 
+
+# ---- the reason a 400 happened must be visible, not only in Railway's log ---
+
+
+def dashboard_state(tc):
+    """Sign in and read /api/dashboard/state (the dashboard's one poll route)."""
+    assert tc.post("/dashboard/login", json={"password": "test-secret"}).status_code == 200
+    return tc.get("/api/dashboard/state").json()
+
+
+def test_a_refused_alert_reports_its_reason_to_the_dashboard():
+    """TradingView only says "400 Bad Request"; the dashboard must say why."""
+    tc, _ = make_app()
+    tc.post("/webhook/tradingview", json=payload(side="sideways"))
+    record = dashboard_state(tc)["last_alerts"][0]
+    assert record["status"] == 400
+    assert record["ok"] is False
+    assert "sideways" in record["message"]
+
+
+def test_an_accepted_entry_is_reported_with_the_size_that_was_sent():
+    tc, _ = make_app()
+    tc.post("/webhook/tradingview", json=payload())
+    record = dashboard_state(tc)["last_alerts"][0]
+    assert record["ok"] is True
+    assert record["action"] == "entry"
+    assert record["symbol"] == "BTCUSDT"
+    assert record["qty"] == pytest.approx(0.001)
+    assert record["qty_source"] == "alert"
+
+
+def test_zero_balance_is_reported_as_an_empty_wallet():
+    """Not "qty rounds to zero": the wallet is what could not be sized from.
+
+    get_balance used to swallow every failure as 0.0, so an unreadable or empty
+    Unified account produced a zero-sized order and a message pointing at lot
+    sizes. Auto-size now refuses to guess and names the real cause.
+    """
+    tc, client = make_app()
+    client.balance = 0.0
+    data = payload()
+    data.pop("qty")
+    resp = tc.post("/webhook/tradingview", json=data)
+    assert resp.status_code == 400
+    assert "Wallet balance for USDT is $0.00" in resp.json()["error"]
+    assert "save a qty" in resp.json()["error"]
+    assert client.orders == []
+

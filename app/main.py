@@ -1,4 +1,5 @@
 """TKKBOT — TradingView alert webhook that trades USDT perps on Bybit."""
+import json
 import logging
 from datetime import datetime, timezone
 
@@ -7,6 +8,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from . import safety, signals
+from .alert_log import AlertLog
 from .bybit_client import BybitClient, BybitError
 from .config import Settings, get_settings
 from .dashboard import create_dashboard_router
@@ -34,6 +36,9 @@ def create_app(
     cooldown = Cooldown(settings.cooldown_seconds)
     runtime = runtime or RuntimeConfig(settings, client=client)
     dedupe = AlertDedupe(settings.dedupe_path, settings.alert_dedupe_seconds)
+    # Why the last alerts were refused, so the reason is visible in the dashboard
+    # rather than only in Railway's log ("400 Bad Request" says nothing).
+    alerts = AlertLog()
     _log_guardrails(settings, dedupe)
 
     app = FastAPI(title="TKKBOT", version="1.0.0")
@@ -73,7 +78,9 @@ def create_app(
         }
 
     app.include_router(
-        create_dashboard_router(settings, client, runtime, scan_settings=scan_settings)
+        create_dashboard_router(
+            settings, client, runtime, scan_settings=scan_settings, alerts=alerts
+        )
     )
     # Market scanner: read-only, informational, and entirely outside the
     # trading path. Keyed separately (X-API-Key) from the dashboard.
@@ -86,23 +93,58 @@ def create_app(
         raw = (await request.body()).decode("utf-8", errors="replace")
         try:
             # Sync client code runs in a worker thread so the event loop stays free.
-            return await run_in_threadpool(
+            response = await run_in_threadpool(
                 _handle_webhook, raw, settings, client, runtime, cooldown, dedupe
             )
         except SafetyError as e:
             logger.warning("Rejected alert: %s", e.message)
+            alerts.record(status=e.status_code, message=e.message)
             return JSONResponse({"error": e.message}, status_code=e.status_code)
         except BybitError as e:
             logger.error("Bybit error: %s", e)
+            alerts.record(status=502, message=str(e))
             return JSONResponse({"error": str(e)}, status_code=502)
         except signals.SignalError as e:
-            logger.warning("Bad payload: %s", signals.redact_secret(e.message, settings.webhook_secret))
+            message = signals.redact_secret(e.message, settings.webhook_secret)
+            logger.warning("Bad payload: %s", message)
+            alerts.record(status=400, message=message)
             return JSONResponse({"error": e.message}, status_code=400)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
             logger.exception("Unexpected error handling webhook")
+            alerts.record(status=500, message=f"{type(e).__name__}: {e}")
             return JSONResponse({"error": "Internal error"}, status_code=500)
+        _record_outcome(alerts, response)
+        return response
 
     return app
+
+
+def _record_outcome(alerts: AlertLog, response: JSONResponse) -> None:
+    """Copy an accepted/hold/suppressed outcome into the dashboard's alert log."""
+    try:
+        body = json.loads(response.body)
+    except (TypeError, ValueError):
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    reason = str(body.get("reason") or "")
+    action = str(body.get("action") or reason or "")
+    if body.get("accepted") is False:
+        message = f"suppressed — {reason}" if reason else "suppressed"
+    elif action == "hold":
+        message = f"already {body.get('side') or ''} — holding, nothing sent".strip()
+    else:
+        message = ""
+    alerts.record(
+        status=response.status_code,
+        message=message,
+        action=action,
+        symbol=str(body.get("symbol") or ""),
+        side=str(body.get("side") or ""),
+        qty=body.get("qty"),
+        qty_source=str(body.get("qty_source") or ""),
+        label=str(body.get("label") or ""),
+    )
 
 
 def _log_guardrails(settings: Settings, dedupe: AlertDedupe) -> None:
@@ -341,6 +383,17 @@ def _resolve_qty(
         return saved, "pair_saved"
 
     balance = client.get_balance()
+    # 0.0 is now a real answer (the wallet is empty) rather than a swallowed API
+    # failure, so say exactly that instead of letting a zero-sized order fail as
+    # "qty rounds to zero at the lot step", which points at the wrong thing.
+    if balance <= 0:
+        raise SafetyError(
+            "Wallet balance for USDT is $0.00, so auto-sizing has nothing to size "
+            "from. Move USDT into the Bybit Unified Trading Account, or save a qty "
+            f"for {signal.symbol} in the dashboard — a saved qty skips auto-sizing "
+            "entirely.",
+            400,
+        )
     margin = balance * runtime.margin_percent  # e.g. 90% of wallet balance
     qty = (margin * runtime.leverage) / price
     logger.info(

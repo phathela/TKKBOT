@@ -1,0 +1,21 @@
+Show why an alert was refused, and stop disguising an unread wallet as zero
+
+TradingView reports only "400 Bad Request": the JSON body that says why never
+reaches the reader, and Railway's log is several clicks away. Two debugging
+rounds were spent guessing at a cause the bot already knew - the cap was the
+suspect, but the message that would have settled it was invisible.
+
+The webhook now records the last 20 outcomes (status, symbol, side, the size
+sent and where it came from, and the reason) and the dashboard renders the most
+recent five under "Recent alerts". No alert body and no secret is stored.
+
+get_balance() returned 0.0 on every failure, so an unreadable or empty Unified
+account became a zero-sized order reported as "Qty rounds to zero at the lot
+step" - a message that points at lot sizes when the wallet is what could not be
+read. It now raises BybitError on a failed read, returns 0.0 only when the
+account really holds none, and auto-size refuses to size from an empty wallet:
+"Wallet balance for USDT is $0.00 ... or save a qty for the pair in the
+dashboard". A saved qty bypasses auto-sizing entirely, which is also the
+workaround when the balance cannot be used.
+
+Tests: 413 (was 399).

@@ -106,6 +106,32 @@ def test_get_lot_filter_is_cached_per_symbol():
     assert instruments == [("get_instruments_info", {"category": "linear", "symbol": "BTCUSDT"})]
 
 
+# ---- the wallet read must not disguise failure as an empty account ---------
+
+
+def test_get_balance_reads_the_wallet():
+    assert make_client().get_balance() == pytest.approx(1000.0)
+
+
+def test_get_balance_reports_a_genuinely_empty_account_as_zero():
+    client = make_client()
+    client.session.wallet_balance = "0"
+    assert client.get_balance() == 0.0
+
+
+def test_get_balance_raises_instead_of_pretending_the_wallet_is_empty():
+    """A 0.0 from a failed read becomes a zero-sized order — and a wrong error."""
+
+    class FailingSession(FakeSession):
+        def get_wallet_balance(self, **kwargs):
+            raise RuntimeError("boom")
+
+    client = BybitClient(make_settings(), session=FailingSession())
+    with pytest.raises(BybitError):
+        client.get_balance()
+
+
+
 def test_get_qty_step_reads_the_lot_filter():
     assert make_client().get_qty_step("BTCUSDT") == pytest.approx(0.001)
 
