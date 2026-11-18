@@ -55,10 +55,24 @@ def validate_secret(secret: str, settings: Settings) -> None:
 
 
 def validate_trading_enabled(settings: Settings) -> None:
-    if not settings.trading_enabled:
+    """Refuse to trade while it is switched off — and say *which* switch.
+
+    There are two ways trading ends up off: the environment forbids it
+    (``TRADING_ENABLED=false``, which nothing can override) or the dashboard
+    switch is off (one click away). Reporting the environment for both sent at
+    least one reader to the wrong place, so the two cases are distinguished
+    whenever the caller can tell us (``RuntimeConfig`` exposes
+    ``env_trading_enabled``).
+    """
+    if settings.trading_enabled:
+        return
+    if hasattr(settings, "env_trading_enabled") and settings.env_trading_enabled:
         raise SafetyError(
-            "Trading is disabled (TRADING_ENABLED=false in the environment)", 503
+            "Trading is switched off in the dashboard — turn it on to trade", 503
         )
+    raise SafetyError(
+        "Trading is locked off by TRADING_ENABLED=false in the environment", 503
+    )
 
 
 def validate_symbol(symbol: str, settings: Settings) -> None:

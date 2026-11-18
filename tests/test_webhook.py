@@ -708,3 +708,31 @@ def test_zero_balance_is_reported_as_an_empty_wallet():
     assert "save a qty" in resp.json()["error"]
     assert client.orders == []
 
+
+# ---- /status is the unauthenticated way to read the last refusal ----------
+
+
+def test_status_reports_no_alert_before_the_first_one():
+    tc, _ = make_app()
+    status = tc.get("/status").json()
+    assert status["last_alert"] is None
+    assert status["version"]  # a deploy marker, so you can tell which code is live
+
+
+def test_status_reports_why_the_last_alert_was_refused():
+    """The dashboard poll needs a session; /status does not. Same reason either way."""
+    tc, _ = make_app()
+    tc.post("/webhook/tradingview", json=payload(side="close"))
+    tc.post("/webhook/tradingview", json=payload(symbol="DOGEUSDT"))
+    last = tc.get("/status").json()["last_alert"]
+    assert last["status"] == 400
+    assert "DOGEUSDT" in last["message"]
+    assert "ALLOWED_SYMBOLS" in last["message"]
+
+
+def test_status_never_carries_the_webhook_secret():
+    tc, _ = make_app()
+    tc.post("/webhook/tradingview", json=payload())
+    assert "test-secret" not in tc.get("/status").text
+
+

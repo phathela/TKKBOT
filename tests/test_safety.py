@@ -63,6 +63,30 @@ def test_trading_disabled_rejected():
     assert exc_info.value.status_code == 503
 
 
+def test_the_two_reasons_trading_is_off_are_reported_differently():
+    """Saying "TRADING_ENABLED=false" for a dashboard switch sends you to the
+    wrong place: one is a dashboard click, the other a redeploy."""
+
+    class Runtime:
+        """Duck-typed like RuntimeConfig, which exposes env_trading_enabled."""
+
+        def __init__(self, enabled, env_enabled):
+            self.trading_enabled = enabled
+            self.env_trading_enabled = env_enabled
+
+    with pytest.raises(SafetyError) as exc_info:
+        validate_trading_enabled(Runtime(enabled=False, env_enabled=True))
+    assert "dashboard" in exc_info.value.message
+    assert "TRADING_ENABLED" not in exc_info.value.message
+
+    with pytest.raises(SafetyError) as exc_info:
+        validate_trading_enabled(Runtime(enabled=False, env_enabled=False))
+    assert "TRADING_ENABLED=false" in exc_info.value.message
+
+    validate_trading_enabled(Runtime(enabled=True, env_enabled=True))
+
+
+
 def test_configuration_missing_secret():
     with pytest.raises(SafetyError) as exc_info:
         check_configuration(make_settings(webhook_secret=""))

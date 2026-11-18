@@ -41,7 +41,7 @@ def create_app(
     alerts = AlertLog()
     _log_guardrails(settings, dedupe)
 
-    app = FastAPI(title="TKKBOT", version="1.0.0")
+    app = FastAPI(title="TKKBOT", version="1.1.0")
 
     @app.get("/")
     def root():
@@ -74,6 +74,11 @@ def create_app(
             "cooldown_seconds": settings.cooldown_seconds,
             "alert_dedupe_seconds": settings.alert_dedupe_seconds,
             "alert_ids_persistent": dedupe.persistent,
+            # The newest webhook outcome. TradingView hides the response body, so
+            # this is the one place the reason for a refusal is readable without
+            # touching Railway's log. Truncated, and never carries the secret.
+            "last_alert": _last_alert(alerts),
+            "version": app.version,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -117,6 +122,16 @@ def create_app(
         return response
 
     return app
+
+
+def _last_alert(alerts: AlertLog) -> dict | None:
+    """The newest outcome, trimmed — for ``/status`` and for debugging."""
+    records = alerts.recent(1)
+    if not records:
+        return None
+    record = dict(records[0])
+    record["message"] = str(record.get("message") or "")[:240]
+    return record
 
 
 def _record_outcome(alerts: AlertLog, response: JSONResponse) -> None:

@@ -230,7 +230,7 @@ app/
                       close, alert-template, opportunities)
   static/dashboard.html  Self-contained dashboard front-end (no build step)
 scanner/              Informational market scanner: providers, scoring, LLM, storage, API
-tests/                pytest suite (413 tests)
+tests/                pytest suite (417 tests)
 Procfile           web: uvicorn app.main:app --port $PORT
 runtime.txt        Python 3.12
 railway.json       Railway deploy config (healthcheck on /health)
@@ -310,6 +310,18 @@ not listed because the dashboard sets it — sending it changes nothing.
   floors ("Qty 100 is $1.71 notional, below Bybit's $5.00 minimum … the smallest valid qty is 300").
 - `5xx` (e.g. Bybit rejected the order) → TradingView retries up to 3× after ~5s. The cooldown
   is set **before** the order call, so those retries are swallowed — no double trades.
+
+### "Webhook delivery failed" — where to read the reason
+
+TradingView reports only the status code, so the reason lives on the bot. Two places show it:
+
+| Where | What it shows |
+|---|---|
+| `/dashboard` → **Recent alerts** | the last 5 outcomes with the refusal reason (needs the session cookie) |
+| `GET /status` → `last_alert` | the newest outcome, `message` truncated to 240 chars (no auth) |
+
+`/status` also carries `version`, so you can tell which build is live. It publishes the trading
+configuration and that one outcome without authentication — gate it if that matters to you.
 
 Duplicate suppression has two layers, because one is not enough:
 
