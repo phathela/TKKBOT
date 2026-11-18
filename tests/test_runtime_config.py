@@ -307,3 +307,45 @@ def test_duplicate_labels_in_a_hand_edited_file_are_dropped_not_fatal(tmp_path):
     labels = {runtime.pair_label(s) for s in runtime.allowed}
     assert len(labels) == 2, f"labels still collide: {labels}"
     assert len(runtime.pair_meta) >= 1
+
+
+# ---- TRADING_ENABLED is a ceiling, not a first-boot seed -------------------
+
+
+def test_env_disabled_overrides_a_persisted_on_switch(tmp_path):
+    """A crash-loop must not resurrect a bot the operator switched off."""
+    path = tmp_path / "cfg.json"
+    path.write_text(json.dumps({"trading_enabled": True, "leverage": 2}))
+    runtime = RuntimeConfig(make_settings(trading_enabled=False, max_leverage=100),
+                            path=str(path))
+    assert runtime.trading_enabled is False
+    assert runtime.leverage == 2  # the rest of the file still applies
+
+
+def test_dashboard_cannot_enable_trading_when_the_env_forbids_it(tmp_path):
+    runtime = make_runtime(tmp_path, trading_enabled=False)
+    with pytest.raises(ConfigError) as exc_info:
+        runtime.update({"trading_enabled": True})
+    assert "TRADING_ENABLED" in exc_info.value.message
+    assert runtime.trading_enabled is False
+
+
+def test_other_settings_still_save_while_trading_is_locked(tmp_path):
+    runtime = make_runtime(tmp_path, trading_enabled=False, max_leverage=100)
+    runtime.update({"leverage": 3})
+    assert runtime.leverage == 3
+    assert runtime.trading_enabled is False
+
+
+def test_state_reports_trading_locked(tmp_path):
+    locked = make_runtime(tmp_path, trading_enabled=False).to_dict()
+    assert locked["trading_locked"] is True
+    unlocked = make_runtime(tmp_path, trading_enabled=True).to_dict()
+    assert unlocked["trading_locked"] is False
+
+
+def test_dashboard_can_still_switch_trading_off_when_the_env_allows_it(tmp_path):
+    runtime = make_runtime(tmp_path)
+    runtime.update({"trading_enabled": False})
+    assert runtime.trading_enabled is False
+

@@ -1,5 +1,6 @@
 """Guardrails enforced before any order reaches Bybit."""
 import hmac
+import math
 import threading
 import time
 
@@ -55,7 +56,9 @@ def validate_secret(secret: str, settings: Settings) -> None:
 
 def validate_trading_enabled(settings: Settings) -> None:
     if not settings.trading_enabled:
-        raise SafetyError("Trading is disabled (TRADING_ENABLED=false)", 503)
+        raise SafetyError(
+            "Trading is disabled (TRADING_ENABLED=false in the environment)", 503
+        )
 
 
 def validate_symbol(symbol: str, settings: Settings) -> None:
@@ -89,20 +92,90 @@ def validate_tp_sl_side(tp: float | None, sl: float | None, price: float, side: 
         )
 
 
-def validate_qty(qty: float | None, price: float | None, settings: Settings) -> None:
+def minimum_viable_qty(lot, price: float | None) -> float | None:
+    """The smallest quantity Bybit will accept for this pair, or ``None``.
+
+    Two exchange rules interact and neither is expressible as a plain qty cap:
+    ``minOrderQty`` (a floor in base units) and ``minNotionalValue`` (a floor in
+    dollars). On a cheap token the notional floor is the binding one — IRYSUSDT
+    at $0.017 needs ~300 units just to reach $5 — which is why a base-unit cap
+    like the old ``MAX_QTY_PER_ORDER=100`` made such pairs untradable.
+    """
+    if lot is None or price is None or price <= 0:
+        return None
+    step = getattr(lot, "qty_step", 0.0) or 0.0
+    floor = getattr(lot, "min_qty", 0.0) or 0.0
+    min_notional = getattr(lot, "min_notional", None)
+    if min_notional:
+        needed = min_notional / price
+        if step > 0:
+            needed = math.ceil(needed / step - 1e-9) * step
+        floor = max(floor, needed)
+    return floor or None
+
+
+def validate_qty(
+    qty: float | None,
+    price: float | None,
+    settings: Settings,
+    *,
+    lot=None,
+    symbol: str = "",
+) -> None:
+    """Size guardrails: notional first, then the optional unit cap.
+
+    ``MAX_QTY_PER_ORDER`` is a base-unit cap and is **skipped when it is 0**.
+    That is the default, because a unit ceiling cannot be meaningful across
+    assets of different price scales; ``MAX_NOTIONAL_USD`` is the guardrail that
+    works. The exchange's own floors are checked last so a size that Bybit would
+    reject is refused here with a message naming the smallest valid size
+    instead of arriving as an opaque 400 from a quantity cap.
+    """
     if qty is None:
         return
     if qty <= 0:
         raise SafetyError("'qty' must be positive", 400)
-    if qty > settings.max_qty_per_order:
+
+    cap = float(getattr(settings, "max_qty_per_order", 0.0) or 0.0)
+    if cap > 0 and qty > cap:
         raise SafetyError(
-            f"Qty {qty} exceeds MAX_QTY_PER_ORDER {settings.max_qty_per_order}", 400
+            f"Qty {_qty(qty)} exceeds MAX_QTY_PER_ORDER {_qty(cap)} "
+            "(set MAX_QTY_PER_ORDER=0 to let MAX_NOTIONAL_USD size trades)",
+            400,
         )
-    if price is not None:
-        notional = qty * price
-        if notional > settings.max_notional_usd:
-            raise SafetyError(
-                f"Notional ${notional:,.2f} exceeds MAX_NOTIONAL_USD "
-                f"${settings.max_notional_usd:,.2f}",
-                400,
-            )
+
+    if price is None or price <= 0:
+        return
+    notional = qty * price
+    if notional > settings.max_notional_usd:
+        raise SafetyError(
+            f"Notional ${notional:,.2f} exceeds MAX_NOTIONAL_USD "
+            f"${settings.max_notional_usd:,.2f}",
+            400,
+        )
+
+    if lot is None:
+        return
+    name = symbol or "this pair"
+    min_qty = getattr(lot, "min_qty", 0.0) or 0.0
+    if min_qty and qty < min_qty:
+        raise SafetyError(
+            f"Qty {_qty(qty)} is below Bybit's minimum order quantity "
+            f"{_qty(min_qty)} for {name}",
+            400,
+        )
+    min_notional = getattr(lot, "min_notional", None)
+    if min_notional and notional < min_notional:
+        viable = minimum_viable_qty(lot, price)
+        hint = f"; the smallest valid qty is {_qty(viable)}" if viable else ""
+        raise SafetyError(
+            f"Qty {_qty(qty)} is ${notional:,.2f} notional, below Bybit's "
+            f"${min_notional:,.2f} minimum for {name}{hint}",
+            400,
+        )
+
+
+def _qty(value: float) -> str:
+    """Format a quantity without a spurious trailing ``.0``."""
+    return f"{float(value):g}"
+

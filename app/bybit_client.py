@@ -9,6 +9,7 @@ import math
 import re
 import time
 import uuid
+from dataclasses import dataclass
 
 from pybit.exceptions import FailedRequestError, InvalidRequestError
 from pybit.unified_trading import HTTP
@@ -25,6 +26,21 @@ _ORDER_LINK_PREFIX = "tkk"
 
 class BybitError(Exception):
     """Any failure talking to Bybit, or a non-zero retCode on an order call."""
+
+
+@dataclass(frozen=True)
+class LotFilter:
+    """The exchange's own size rules for one symbol (``lotSizeFilter``).
+
+    ``min_notional`` is what actually binds on cheap tokens: at $0.017 a $5
+    minimum is ~300 units, so any fixed unit cap below that refuses every trade.
+    """
+
+    qty_step: float = 0.0
+    min_qty: float = 0.0
+    max_mkt_qty: float | None = None
+    min_notional: float | None = None
+
 
 
 def build_order_link_id(label: str, token: str) -> str:
@@ -63,7 +79,7 @@ class BybitClient:
             api_key=settings.bybit_api_key,
             api_secret=settings.bybit_api_secret,
         )
-        self._qty_step_cache: dict[str, float] = {}
+        self._lot_cache: dict[str, LotFilter] = {}
         self._pairs_cache: list[str] | None = None
         self._pairs_cache_ts: float = 0.0
 
@@ -200,18 +216,33 @@ class BybitClient:
         except Exception:  # noqa: BLE001
             return False
 
-    def get_qty_step(self, symbol: str) -> float:
-        """The symbol's minimum qty increment (``lotSizeFilter.qtyStep``), cached."""
-        step = self._qty_step_cache.get(symbol)
-        if step is not None:
-            return step
+    def get_lot_filter(self, symbol: str) -> LotFilter:
+        """The symbol's size rules (step, floors, market ceiling), cached.
+
+        Raises ``BybitError`` when the instrument cannot be read: sizing a live
+        order on a guessed lot step is how a valid qty becomes zero after
+        rounding, so this is a hard dependency rather than a nice-to-have.
+        """
+        cached = self._lot_cache.get(symbol)
+        if cached is not None:
+            return cached
         try:
             resp = self.session.get_instruments_info(category="linear", symbol=symbol)
-            step = float(resp["result"]["list"][0]["lotSizeFilter"]["qtyStep"])
-            self._qty_step_cache[symbol] = step
-            return step
+            filters = resp["result"]["list"][0]["lotSizeFilter"]
+            lot = LotFilter(
+                qty_step=float(filters.get("qtyStep") or 0.0),
+                min_qty=float(filters.get("minOrderQty") or 0.0),
+                max_mkt_qty=_optional_price(filters.get("maxMktOrderQty")),
+                min_notional=_optional_price(filters.get("minNotionalValue")),
+            )
         except Exception as e:  # noqa: BLE001
-            raise BybitError(f"Could not fetch qty step for {symbol}: {e}") from e
+            raise BybitError(f"Could not fetch lot size rules for {symbol}: {e}") from e
+        self._lot_cache[symbol] = lot
+        return lot
+
+    def get_qty_step(self, symbol: str) -> float:
+        """The symbol's minimum qty increment (``lotSizeFilter.qtyStep``), cached."""
+        return self.get_lot_filter(symbol).qty_step
 
     # ----------------------------------------------------------------- writes
 

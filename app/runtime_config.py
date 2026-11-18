@@ -244,6 +244,11 @@ class RuntimeConfig:
         self._client = client  # optional; used to verify new pairs against Bybit
         self._lock = threading.RLock()
         self.max_leverage = settings.max_leverage
+        # The env value is a *ceiling*, not just a seed: once TRADING_ENABLED is
+        # false, nothing — not the persisted file, not the dashboard — may turn
+        # trading back on. Otherwise a crash-loop (Railway restarts on failure)
+        # silently resurrects a bot the operator had switched off.
+        self.env_trading_enabled: bool = bool(settings.trading_enabled)
 
         # Seed from env defaults, then overlay any persisted file.
         self.leverage: int = settings.default_leverage
@@ -288,6 +293,9 @@ class RuntimeConfig:
             **snap,
             "max_leverage": self.max_leverage,
             "persistence_path": self.persistence_path,
+            # True when the environment forbids trading, so the dashboard can
+            # show the switch as locked instead of offering a button that fails.
+            "trading_locked": not self.env_trading_enabled,
         }
 
     def pair_qty(self, symbol: str) -> float | None:
@@ -373,7 +381,11 @@ class RuntimeConfig:
         self.sl_percent = float(cand["sl_percent"])
         self.tp_percent = float(cand["tp_percent"])
         self.margin_percent = float(cand["margin_percent"])
-        self.trading_enabled = bool(cand["trading_enabled"])
+        # AND, not overwrite: the env value is a ceiling enforced on every load
+        # and every save, so a file that says ``true`` cannot outvote
+        # TRADING_ENABLED=false. Applied here rather than in _load so it holds
+        # for both paths (boot and dashboard update) by construction.
+        self.trading_enabled = bool(cand["trading_enabled"]) and self.env_trading_enabled
         self.allowed = set(cand["allowed_symbols"])
         # Pruned on the way in as well as on the way out, so removing a pair
         # drops its label and saved quantity immediately.
@@ -411,6 +423,14 @@ class RuntimeConfig:
             enabled = payload["trading_enabled"]
             if not isinstance(enabled, bool):
                 raise ConfigError("'trading_enabled' must be a boolean")
+            if enabled and not self.env_trading_enabled:
+                # Refuse loudly instead of accepting the save and then silently
+                # ANDing it away — the user would see "saved" and a bot that
+                # still does nothing.
+                raise ConfigError(
+                    "Trading is locked off by TRADING_ENABLED=false in the "
+                    "environment; change that variable (and redeploy) to enable it"
+                )
             cand["trading_enabled"] = enabled
 
         allowed = set(cand["allowed_symbols"])

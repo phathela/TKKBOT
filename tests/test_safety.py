@@ -3,10 +3,12 @@ from unittest import mock
 import pytest
 
 from conftest import make_settings
+from app.bybit_client import LotFilter
 from app.safety import (
     Cooldown,
     SafetyError,
     check_configuration,
+    minimum_viable_qty,
     validate_leverage,
     validate_qty,
     validate_secret,
@@ -107,3 +109,60 @@ def test_long_style_sl_rejected_for_sell():
 def test_long_style_tp_rejected_for_buy_below():
     with pytest.raises(SafetyError):
         validate_tp_sl_side(tp=68000, sl=None, price=70000, side="Buy")  # tp below price = wrong for long
+
+
+# ---- notional-first size guardrails ---------------------------------------
+# Base units are not comparable across price scales, so the unit cap is opt-in
+# and MAX_NOTIONAL_USD is the guardrail that always applies.
+
+IRYS = LotFilter(qty_step=10, min_qty=10, min_notional=5)
+
+
+def test_unit_cap_is_disabled_by_default():
+    """0 = no unit ceiling: a cheap pair needs thousands of units to be worth $5."""
+    validate_qty(21_080, 0.017075, make_settings())
+
+
+def test_unit_cap_still_bites_when_explicitly_set():
+    with pytest.raises(SafetyError) as exc_info:
+        validate_qty(3_000, 0.017075, make_settings(max_qty_per_order=1_000))
+    assert exc_info.value.status_code == 400
+    assert "MAX_QTY_PER_ORDER" in exc_info.value.message
+
+
+def test_notional_cap_applies_even_without_a_unit_cap():
+    with pytest.raises(SafetyError) as exc_info:
+        validate_qty(21_080, 0.017075, make_settings(max_notional_usd=100.0))
+    assert "MAX_NOTIONAL_USD" in exc_info.value.message
+
+
+def test_below_the_exchange_minimum_notional_names_a_viable_size():
+    with pytest.raises(SafetyError) as exc_info:
+        validate_qty(100, 0.017075, make_settings(), lot=IRYS, symbol="IRYSUSDT")
+    message = exc_info.value.message
+    assert "IRYSUSDT" in message
+    assert "below Bybit's" in message
+    assert "smallest valid qty is 300" in message  # $5 / $0.017075, up to step 10
+
+
+def test_a_size_that_clears_the_exchange_minimum_notional_passes():
+    validate_qty(300, 0.017075, make_settings(), lot=IRYS, symbol="IRYSUSDT")
+
+
+def test_below_the_exchange_minimum_order_quantity_is_rejected():
+    lot = LotFilter(qty_step=1, min_qty=10, min_notional=None)
+    with pytest.raises(SafetyError) as exc_info:
+        # price 1.0 keeps the notional small, so the unit floor is what trips
+        validate_qty(5, 1.0, make_settings(), lot=lot, symbol="BTCUSDT")
+    assert "minimum order quantity" in exc_info.value.message
+
+
+def test_minimum_viable_qty_rounds_up_to_the_lot_step():
+    assert minimum_viable_qty(IRYS, 0.017075) == 300
+    assert minimum_viable_qty(None, 1.0) is None
+
+
+def test_exchange_minimum_is_skipped_when_no_lot_data_is_available():
+    """An injected fake client must not turn a valid size into a rejection."""
+    validate_qty(0.001, 70000.0, make_settings())
+

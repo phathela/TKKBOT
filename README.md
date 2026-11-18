@@ -45,7 +45,9 @@ running, what is open, what was scanned, then what to add:
 
 - **Bot now trading** — the settings that apply to every trade the bot opens, live and without
   a redeploy:
-  - **Trading on/off** kill switch (same effect as `TRADING_ENABLED`).
+  - **Trading on/off** kill switch. It can always turn trading **off**; it can only turn it
+    back on when `TRADING_ENABLED` allows it. With `TRADING_ENABLED=false` the switch is shown
+    locked, because the environment is the ceiling.
   - **Leverage** — any value from 1 up to `MAX_LEVERAGE` (raise that env var to go above 5x).
   - **Margin %** — fraction of wallet balance used per trade (auto-sizing).
   - **Stop-loss distance %** and an optional **take-profit distance %** (0 = no TP).
@@ -214,14 +216,15 @@ app/
   main.py             FastAPI app, /webhook/tradingview endpoint, /health, /status
   config.py           All env-var settings (pydantic-settings)
   signals.py          Parse & normalize TradingView payloads
-  safety.py           Guardrails + duplicate-alert cooldown
+  safety.py           Guardrails: secret, allowlist, notional/unit caps, lot floors, cooldown
+  dedupe.py           Durable alert-id suppression (survives a restart/redeploy)
   bybit_client.py     Bybit V5 REST wrapper (pybit)
   runtime_config.py   Dashboard-tunable settings, persisted to a file (Railway volume)
   dashboard.py        /dashboard page + /api/dashboard/* (login, state, config, pairs,
                       close, alert-template, opportunities)
   static/dashboard.html  Self-contained dashboard front-end (no build step)
 scanner/              Informational market scanner: providers, scoring, LLM, storage, API
-tests/                pytest suite (365 tests)
+tests/                pytest suite (399 tests)
 Procfile           web: uvicorn app.main:app --port $PORT
 runtime.txt        Python 3.12
 railway.json       Railway deploy config (healthcheck on /health)
@@ -296,9 +299,22 @@ not listed because the dashboard sets it — sending it changes nothing.
 ### Behavior on responses
 
 - `2xx` → TradingView stops. 
-- `4xx` (bad secret, malformed, over-limit) → TradingView does **not** retry.
+- `4xx` (bad secret, malformed, over-limit) → TradingView does **not** retry. The response body
+  and the `Rejected alert: …` log line both name the reason — including the exchange's own
+  floors ("Qty 100 is $1.71 notional, below Bybit's $5.00 minimum … the smallest valid qty is 300").
 - `5xx` (e.g. Bybit rejected the order) → TradingView retries up to 3× after ~5s. The cooldown
   is set **before** the order call, so those retries are swallowed — no double trades.
+
+Duplicate suppression has two layers, because one is not enough:
+
+| Layer | Lives | Window | Covers |
+|---|---|---|---|
+| `COOLDOWN_SECONDS` | memory | seconds | a repeated `symbol:side` or the same `id` arriving twice |
+| `ALERT_DEDUPE_SECONDS` | **disk** (the volume) | 15 min | a retry that arrives **after a restart or redeploy**, when memory is empty |
+
+The second layer only applies to alerts that carry an `id`, so include one
+(`"{{ticker}}_{{strategy.order.action}}_{{time}}"`). Without a volume configured it degrades
+to memory-only and logs a warning at boot.
 
 ## 4. Environment variables
 
@@ -309,17 +325,35 @@ not listed because the dashboard sets it — sending it changes nothing.
 | `WEBHOOK_SECRET` | — | Required; must match `"secret"` in every alert |
 | `DASHBOARD_PASSWORD` | *(none)* | Password for `/dashboard`. Empty → `WEBHOOK_SECRET` is used |
 | `TKKBOT_CONFIG_PATH` | *(none)* | Where dashboard settings are saved (e.g. `/data/tkkbot_config.json` on a Railway volume). Empty → in-memory only (reset on restart) |
-| `TRADING_ENABLED` | `true` | Seed for the dashboard on/off switch (also the env kill switch on first boot) |
+| `TRADING_ENABLED` | `true` | **Ceiling**, not a seed: `false` blocks trading and nothing (file, dashboard) can override it. Set it back to `true` and redeploy to re-enable |
 | `ALLOWED_SYMBOLS` | `BTCUSDT` | Seed pair list; the dashboard can add more from the Bybit perpetual list |
-| `MAX_QTY_PER_ORDER` | `100.0` | Hard cap: reject larger quantities |
-| `MAX_NOTIONAL_USD` | `100000` | Hard cap: reject orders above this notional (qty × live price) |
+| `MAX_QTY_PER_ORDER` | `0` (off) | Optional base-unit cap on one order. Leave at `0`: units are not comparable across price scales, and a BTC-sized cap makes cheap pairs untradable |
+| `MAX_NOTIONAL_USD` | `100000` | The size guardrail that works across assets: reject orders above this notional (qty × live price) |
 | `MAX_LEVERAGE` | `5` | Ceiling the dashboard allows for leverage (raise to `100` to go above 5x) |
 | `MARGIN_USAGE_PERCENT` | `0.90` | Seed for dashboard margin % (auto-size uses this fraction of wallet per trade) |
 | `DEFAULT_LEVERAGE` | `5` | Seed for dashboard leverage on first boot |
 | `DEFAULT_TP_PERCENT` / `DEFAULT_SL_PERCENT` | `0` / `0.04` | Seeds for dashboard TP/SL distances; `0.04` = 4% price move = 20% of margin at 5x |
-| `COOLDOWN_SECONDS` | `5` | Duplicate-alert suppression window |
+| `COOLDOWN_SECONDS` | `5` | In-memory debounce for a repeated signal |
+| `ALERT_DEDUPE_SECONDS` | `900` | How long an alert's `id` is remembered **on disk**, so a replay cannot trade twice across a restart/redeploy |
+| `TKKBOT_ALERT_IDS_PATH` | *(none)* | Where those ids live. Empty → beside `TKKBOT_CONFIG_PATH` (same volume) |
 | `LOG_LEVEL` | `INFO` | `DEBUG` for more detail |
 | `PORT` | `8000` | Railway injects this automatically |
+
+### Sizing, and why `MAX_QTY_PER_ORDER` is off
+
+A quantity in base units means nothing across assets: `100` is a fortune of BTC and
+barely one order of a $0.02 token. On a cheap pair the rule that binds is Bybit's own
+`minNotionalValue` — IRYSUSDT at $0.017 needs ~300 units just to reach a $5 minimum,
+while a $200 wallet at 90% margin and 2x auto-sizes to ~21,000 units. A fixed 100-unit
+cap therefore refused **every** order on such a pair, with a message that said nothing
+about price.
+
+So size is judged in dollars: `MAX_NOTIONAL_USD` always applies, and
+`MAX_QTY_PER_ORDER` only if you set it above `0`. The bot also reads the pair's real
+`lotSizeFilter` and refuses an oversized-with-respect-to-the-floor order *before*
+sending it, naming the smallest size that would work:
+`Qty 100 is $1.71 notional, below Bybit's $5.00 minimum for IRYSUSDT; the smallest valid qty is 300`.
+
 
 ## 5. Local development
 
@@ -339,7 +373,7 @@ curl -X POST http://localhost:8000/webhook/tradingview ^
   -d "{\"secret\":\"YOUR_SECRET\",\"symbol\":\"BTCUSDT\",\"side\":\"buy\",\"qty\":0.001,\"leverage\":5}"
 ```
 
-Run tests: `pytest -q` (365 tests, no real API calls).
+Run tests: `pytest -q` (399 tests, no real API calls).
 
 ## 6. Going live — checklist
 
@@ -353,7 +387,9 @@ Run tests: `pytest -q` (365 tests, no real API calls).
 
 - **One-way position mode** is assumed (`positionIdx: 0`). If your Bybit account is in hedge mode, disable hedge mode in Bybit → Trading Account.
 - Alert bodies are **never logged verbatim**: the `secret` field is masked to `***` before anything reaches the log (see `signals.redact_secret`), because the webhook secret is the credential that authorises live trades. Rotate `WEBHOOK_SECRET` and update your TradingView alerts if it has ever been pasted somewhere shared.
-- Qty is rounded down to the symbol's lot step before ordering (e.g. `0.00714` → `0.007` for BTCUSDT).
+- Qty is rounded **down** to the symbol's lot step before ordering (e.g. `0.00714` → `0.007` for BTCUSDT), and the rounded number — the one actually sent — is what the caps validate.
+- The bot reads the pair's real `lotSizeFilter` and refuses an order below Bybit's `minOrderQty`/`minNotionalValue` before sending it, naming the smallest valid size.
+- `TRADING_ENABLED=false` is sovereign: no file or dashboard edit can lift it. That matters because Railway restarts on failure, so a mere "seed" would let a crash bring a disabled bot back into the market.
 - The bot never withdraws, never transfers, and only ever places market orders on allowed symbols.
 - `close` is `reduceOnly` — it can only reduce, never flip, a position.
 

@@ -10,6 +10,7 @@ from . import safety, signals
 from .bybit_client import BybitClient, BybitError
 from .config import Settings, get_settings
 from .dashboard import create_dashboard_router
+from .dedupe import AlertDedupe
 from .logger import setup_logging
 from .runtime_config import RuntimeConfig
 from .safety import Cooldown, SafetyError
@@ -32,6 +33,8 @@ def create_app(
     client = client or BybitClient(settings)
     cooldown = Cooldown(settings.cooldown_seconds)
     runtime = runtime or RuntimeConfig(settings, client=client)
+    dedupe = AlertDedupe(settings.dedupe_path, settings.alert_dedupe_seconds)
+    _log_guardrails(settings, dedupe)
 
     app = FastAPI(title="TKKBOT", version="1.0.0")
 
@@ -54,6 +57,7 @@ def create_app(
             "status": "ok",
             "testnet": settings.bybit_testnet,
             "trading_enabled": runtime.trading_enabled,
+            "trading_locked": not runtime.env_trading_enabled,
             "allowed_symbols": sorted(runtime.allowed),
             "max_qty_per_order": settings.max_qty_per_order,
             "max_notional_usd": settings.max_notional_usd,
@@ -63,6 +67,8 @@ def create_app(
             "tp_percent": runtime.tp_percent,
             "margin_percent": runtime.margin_percent,
             "cooldown_seconds": settings.cooldown_seconds,
+            "alert_dedupe_seconds": settings.alert_dedupe_seconds,
+            "alert_ids_persistent": dedupe.persistent,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -81,7 +87,7 @@ def create_app(
         try:
             # Sync client code runs in a worker thread so the event loop stays free.
             return await run_in_threadpool(
-                _handle_webhook, raw, settings, client, runtime, cooldown
+                _handle_webhook, raw, settings, client, runtime, cooldown, dedupe
             )
         except SafetyError as e:
             logger.warning("Rejected alert: %s", e.message)
@@ -99,12 +105,46 @@ def create_app(
     return app
 
 
+def _log_guardrails(settings: Settings, dedupe: AlertDedupe) -> None:
+    """Say which guardrails are actually armed — silence here has bitten before.
+
+    A base-unit cap is invisible until it rejects an order, and a 100-unit cap
+    quietly makes every cheap pair untradable, so it is announced at boot.
+    """
+    cap = float(getattr(settings, "max_qty_per_order", 0.0) or 0.0)
+    if cap > 0:
+        logger.warning(
+            "MAX_QTY_PER_ORDER=%s base units is in force. Base units are not "
+            "comparable across assets: a low-priced pair can need thousands of "
+            "units to reach Bybit's minimum notional, and will be refused. "
+            "Set MAX_QTY_PER_ORDER=0 to size by MAX_NOTIONAL_USD ($%s) alone.",
+            f"{cap:g}", f"{settings.max_notional_usd:,.0f}",
+        )
+    else:
+        logger.info(
+            "Size guardrail: MAX_NOTIONAL_USD=$%s (no base-unit cap)",
+            f"{settings.max_notional_usd:,.0f}",
+        )
+    logger.info(
+        "Duplicate suppression: %ss in-memory debounce, alert ids remembered for %ss%s",
+        settings.cooldown_seconds,
+        settings.alert_dedupe_seconds,
+        f" in {dedupe.path}" if dedupe.persistent else " (in memory only — no volume configured)",
+    )
+    if not settings.dedupe_path:
+        logger.warning(
+            "TKKBOT_CONFIG_PATH (or TKKBOT_ALERT_IDS_PATH) is unset, so a replayed "
+            "alert can trade twice across a redeploy. Point it at a Railway volume."
+        )
+
+
 def _handle_webhook(
     raw: str,
     settings: Settings,
     client: BybitClient,
     runtime: RuntimeConfig,
     cooldown: Cooldown,
+    dedupe: AlertDedupe | None = None,
 ):
     """Parse, validate, guardrail and execute one TradingView alert."""
     # Never log the payload verbatim: it carries the webhook secret, which is the
@@ -139,6 +179,19 @@ def _handle_webhook(
     if not cooldown.check(cooldown_key):
         logger.info("Suppressed duplicate alert: %s", cooldown_key)
         return JSONResponse({"accepted": False, "reason": "cooldown"}, status_code=200)
+
+    # The cooldown above lives in memory, so it dies with the process. An alert
+    # carrying an explicit id also gets the durable check, which is what stops a
+    # retry from re-trading when a redeploy lands between the first attempt and
+    # TradingView's retry. Alerts without an id keep the old behaviour.
+    if dedupe is not None and signal.source_id and not dedupe.check(signal.source_id):
+        logger.info(
+            "Suppressed replayed alert id %s (already traded within %ss)",
+            signal.source_id, settings.alert_dedupe_seconds,
+        )
+        return JSONResponse(
+            {"accepted": False, "reason": "duplicate id"}, status_code=200
+        )
 
     if signal.is_close:
         # A close always means flat. The per-pair saved quantity must NOT apply
@@ -193,17 +246,21 @@ def _handle_webhook(
 
     qty, qty_source = _resolve_qty(signal, runtime, client, price)
 
+    # The exchange's own size rules (step, floors, market ceiling). Fetched once
+    # and reused, so the number validated below is exactly the number sent.
+    lot = client.get_lot_filter(signal.symbol)
+
     # Validate the rounded quantity — the number that will actually be sent — so
     # approval here cannot be undone by place_market_order's own rounding.
     qty = client.round_qty(signal.symbol, qty)
     if qty <= 0:
         raise SafetyError(
-            f"Qty for {signal.symbol} is below the minimum lot size "
-            f"({client.get_qty_step(signal.symbol)})",
+            f"Qty for {signal.symbol} rounds to zero at the lot step "
+            f"({lot.qty_step:g})",
             400,
         )
     try:
-        safety.validate_qty(qty, price, settings)
+        safety.validate_qty(qty, price, settings, lot=lot, symbol=signal.symbol)
     except SafetyError as e:
         # Say where the number came from. An alert that omits qty is sized from
         # the pair's saved setting, and the user has to know that to fix it.

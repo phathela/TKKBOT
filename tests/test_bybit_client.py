@@ -16,6 +16,10 @@ class FakeSession:
         self.retcode = retcode
         self.retmsg = retmsg
         self.qty_step = "0.001"
+        # The exchange's other size rules travel in the same lotSizeFilter.
+        self.min_order_qty = None
+        self.max_mkt_qty = None
+        self.min_notional = None
         self.last_price = "70000"
         self.wallet_balance = "1000"
         self.positions = []
@@ -27,7 +31,14 @@ class FakeSession:
 
     def get_instruments_info(self, **kwargs):
         self.calls.append(("get_instruments_info", kwargs))
-        return self._ok({"list": [{"lotSizeFilter": {"qtyStep": self.qty_step}}]})
+        lot = {"qtyStep": self.qty_step}
+        if self.min_order_qty is not None:
+            lot["minOrderQty"] = self.min_order_qty
+        if self.max_mkt_qty is not None:
+            lot["maxMktOrderQty"] = self.max_mkt_qty
+        if self.min_notional is not None:
+            lot["minNotionalValue"] = self.min_notional
+        return self._ok({"list": [{"lotSizeFilter": lot}]})
 
     def set_leverage(self, **kwargs):
         self.calls.append(("set_leverage", kwargs))
@@ -57,6 +68,46 @@ class FakeSession:
 def make_client(retcode=0, **settings_overrides):
     settings = make_settings(**settings_overrides)
     return BybitClient(settings, session=FakeSession(retcode=retcode))
+
+
+# ---- lot size rules -------------------------------------------------------
+# minNotionalValue is the rule that binds on cheap tokens: at $0.017 a $5 floor
+# is ~300 units, so a fixed unit cap below that refuses every order.
+
+
+def test_get_lot_filter_parses_every_size_rule():
+    client = make_client()
+    session = client.session
+    session.qty_step = "10"
+    session.min_order_qty = "10"
+    session.max_mkt_qty = "640000"
+    session.min_notional = "5"
+
+    lot = client.get_lot_filter("IRYSUSDT")
+
+    assert lot.qty_step == 10.0
+    assert lot.min_qty == 10.0
+    assert lot.max_mkt_qty == 640000.0
+    assert lot.min_notional == 5.0
+
+
+def test_get_lot_filter_tolerates_an_exchange_that_sends_no_floors():
+    lot = make_client().get_lot_filter("BTCUSDT")
+    assert lot.qty_step == pytest.approx(0.001)
+    assert lot.min_qty == 0.0
+    assert lot.min_notional is None
+
+
+def test_get_lot_filter_is_cached_per_symbol():
+    client = make_client()
+    client.get_lot_filter("BTCUSDT")
+    client.get_lot_filter("BTCUSDT")
+    instruments = [c for c in client.session.calls if c[0] == "get_instruments_info"]
+    assert instruments == [("get_instruments_info", {"category": "linear", "symbol": "BTCUSDT"})]
+
+
+def test_get_qty_step_reads_the_lot_filter():
+    assert make_client().get_qty_step("BTCUSDT") == pytest.approx(0.001)
 
 
 def test_place_market_order_builds_correct_params():

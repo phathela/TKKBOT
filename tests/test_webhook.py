@@ -1,3 +1,4 @@
+import json
 import math
 import re
 
@@ -5,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import make_settings
-from app.bybit_client import BybitError
+from app.bybit_client import BybitError, LotFilter
 from app.main import create_app
 from app.runtime_config import RuntimeConfig
 
@@ -20,6 +21,9 @@ class MockClient:
         self.balance = 1000.0
         self.position = None  # {"side": "Buy"|"Sell", "size": float, "avg_price": float}
         self.qty_step = 0.0   # 0 = no rounding, like a step the exchange never sent
+        self.min_qty = 0.0
+        self.min_notional = None
+        self.max_mkt_qty = None
         self.leverage_calls = []  # [(symbol, leverage)] — set_leverage is a separate call
         self.leverage_error = None  # raise this instead, to simulate a capped symbol
         self.events = []  # timeline of every exchange call, in order
@@ -35,6 +39,14 @@ class MockClient:
 
     def get_qty_step(self, symbol):
         return self.qty_step
+
+    def get_lot_filter(self, symbol):
+        return LotFilter(
+            qty_step=self.qty_step,
+            min_qty=self.min_qty,
+            max_mkt_qty=self.max_mkt_qty,
+            min_notional=self.min_notional,
+        )
 
     def round_qty(self, symbol, qty):
         if self.qty_step <= 0:
@@ -518,3 +530,133 @@ def test_qty_is_rounded_to_the_lot_step_before_validation():
     resp = tc.post("/webhook/tradingview", json=payload(qty=0.0019))
     assert resp.status_code == 200
     assert client.orders[0]["qty"] == pytest.approx(0.001)
+
+
+# ---- notional-first sizing: base units cannot express a cheap token --------
+
+
+# IRYSUSDT as Bybit really quotes it (instruments-info + tickers, verified).
+IRYS_PRICE = 0.017075
+IRYS_STEP = 10.0
+IRYS_MIN_QTY = 10.0
+IRYS_MIN_NOTIONAL = 5.0
+
+
+def cheap_app(**overrides):
+    """A bot trading one $0.017 pair with the exchange's real size rules.
+
+    Leverage 2 matches what this bot actually runs, so the auto-size arithmetic
+    below is the arithmetic that failed in production ($200 -> ~21,080 units).
+    """
+    overrides.setdefault("default_leverage", 2)
+    tc, client = make_app(allowed_symbols="IRYSUSDT", **overrides)
+    client.price = IRYS_PRICE
+    client.qty_step = IRYS_STEP
+    client.min_qty = IRYS_MIN_QTY
+    client.min_notional = IRYS_MIN_NOTIONAL
+    return tc, client
+
+
+def cheap_payload(**overrides):
+    """TradingView sends IRYSUSDT.P; the bot must normalise it to IRYSUSDT."""
+    data = {"secret": "test-secret", "symbol": "IRYSUSDT.P", "side": "buy"}
+    data.update(overrides)
+    return data
+
+
+def test_low_priced_pair_is_sized_by_notional_not_by_base_units():
+    """The regression that broke live trading.
+
+    IRYSUSDT trades at $0.017 with a lot step of 10, so a $200 wallet auto-sizes
+    to ~21,080 units. The old fixed ``MAX_QTY_PER_ORDER=100`` — a cap written for
+    BTC — refused that with "Qty 21080.0 exceeds MAX_QTY_PER_ORDER 100.0",
+    silently making every cheap pair untradable. Notional is the guardrail that
+    works across price scales.
+    """
+    tc, client = cheap_app()
+    client.balance = 200.0
+    resp = tc.post("/webhook/tradingview", json=cheap_payload())
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["qty_source"] == "auto"
+    assert client.orders[0]["qty"] == 21080
+    assert client.orders[0]["symbol"] == "IRYSUSDT"
+
+
+def test_qty_below_the_exchange_minimum_notional_names_the_smallest_size():
+    """A too-small order must say what IS big enough, not just 'refused'."""
+    tc, client = cheap_app()
+    resp = tc.post("/webhook/tradingview", json=cheap_payload(qty=100))
+    assert resp.status_code == 400
+    error = resp.json()["error"]
+    assert "below Bybit's" in error
+    # $5 / $0.017075 = 292.8 units, rounded up to the step of 10.
+    assert "smallest valid qty is 300" in error
+    assert client.orders == []
+
+
+def test_a_unit_cap_is_still_enforced_when_explicitly_configured():
+    """``0`` disables it; any positive value still refuses an oversized order."""
+    tc, client = cheap_app(max_qty_per_order=1000.0)
+    resp = tc.post("/webhook/tradingview", json=cheap_payload(qty=3000))
+    assert resp.status_code == 400
+    assert "MAX_QTY_PER_ORDER" in resp.json()["error"]
+    assert client.orders == []
+
+
+# ---- durable duplicate suppression -----------------------------------------
+
+
+def test_replayed_alert_id_is_suppressed_across_a_restart(tmp_path):
+    """TradingView retries on 5xx; a redeploy in between must not re-trade.
+
+    The in-memory cooldown cannot help here — it is empty in a new process —
+    which is why an alert's explicit ``id`` is remembered on the volume.
+    """
+    ids = tmp_path / "alert_ids.json"
+    first_tc, first = make_app(alert_ids_path=str(ids))
+    alert = payload(id="BTCUSDT_buy_1732000000")
+    assert first_tc.post("/webhook/tradingview", json=alert).status_code == 200
+    assert len(first.orders) == 1
+
+    # A brand-new process reading the same volume: fresh cooldown, warm history.
+    second_tc, second = make_app(alert_ids_path=str(ids))
+    replay = second_tc.post("/webhook/tradingview", json=alert)
+    assert replay.status_code == 200
+    assert replay.json()["accepted"] is False
+    assert replay.json()["reason"] == "duplicate id"
+    assert second.orders == []
+
+
+def test_two_different_alert_ids_both_trade(tmp_path):
+    tc, client = make_app(alert_ids_path=str(tmp_path / "alert_ids.json"))
+    assert tc.post("/webhook/tradingview", json=payload(id="a1")).status_code == 200
+    assert tc.post("/webhook/tradingview", json=payload(id="a2")).status_code == 200
+    assert len(client.orders) == 2
+
+
+# ---- the environment kill switch is sovereign ------------------------------
+
+
+def test_env_kill_switch_beats_a_persisted_on_switch(tmp_path):
+    """TRADING_ENABLED=false must not be undone by the saved config file.
+
+    It used to be a first-boot seed only, so a file recording ``true`` (or any
+    dashboard toggle) overrode it — and ``restartPolicyType: always`` brought a
+    bot the operator had switched off straight back into the market.
+    """
+    config = tmp_path / "cfg.json"
+    config.write_text(
+        json.dumps({"trading_enabled": True, "leverage": 2}), encoding="utf-8"
+    )
+    settings = make_settings(
+        trading_enabled=False, tkkbot_config_path=str(config), max_leverage=100
+    )
+    runtime = RuntimeConfig(settings)
+    assert runtime.trading_enabled is False
+
+    client = MockClient(settings)
+    tc = TestClient(create_app(settings=settings, client=client, runtime=runtime))
+    resp = tc.post("/webhook/tradingview", json=payload())
+    assert resp.status_code == 503
+    assert client.orders == []
+

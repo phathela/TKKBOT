@@ -54,6 +54,8 @@
   .switch .track .knob{position:absolute;top:3px;left:3px;width:22px;height:22px;
                        border-radius:50%;background:#fff;transition:left .15s}
   .switch .track.on .knob{left:27px}
+  /* env-locked: the switch is not clickable and must look that way */
+  .switch .track.locked{opacity:.45;cursor:not-allowed}
   .switch .label{font-size:15px;font-weight:600}
   .switch .sub{font-size:12px;color:var(--muted)}
 
@@ -373,7 +375,7 @@ function applyState(s) {
   mode.textContent = s.trading_enabled ? "TRADING ON" : "TRADING OFF";
   mode.className = "pill" + (s.trading_enabled ? (s.testnet ? " ok" : " live") : "");
 
-  renderTrading(s.trading_enabled);
+  renderTrading(s.trading_enabled, s.trading_locked);
   setRiskInputs(s);
 
   renderPairs(s);
@@ -390,12 +392,18 @@ function applyState(s) {
 
   renderLive(s);
 }
-function renderTrading(on) {
-  $("tradingTrack").classList.toggle("on", on);
-  $("tradingLabel").textContent = on ? "Trading on" : "Trading off";
-  $("tradingSub").textContent = on
-    ? "Alerts open / flip positions normally."
-    : "When off, alerts are accepted and logged but never traded.";
+function renderTrading(on, locked) {
+  const track = $("tradingTrack");
+  track.classList.toggle("on", on);
+  // Locked means the environment forbids trading (TRADING_ENABLED=false), so
+  // the switch is shown as unavailable rather than offered and then refused.
+  track.classList.toggle("locked", !!locked);
+  $("tradingLabel").textContent = locked ? "Trading locked off"
+    : (on ? "Trading on" : "Trading off");
+  $("tradingSub").textContent = locked
+    ? "TRADING_ENABLED=false in the environment — the dashboard cannot turn it back on. Change the variable and redeploy."
+    : (on ? "Alerts open / flip positions normally."
+          : "When off, alerts are accepted and logged but never traded.");
 }
 // Built here, in applyState, and never in renderLive: the 10s poll rewrites
 // renderLive's subtree and would wipe an input the user is halfway through.
@@ -847,9 +855,13 @@ function stopLiveRefresh() {
 async function postConfig(patch, okMsg) {
   try {
     const s = await api("/api/dashboard/config", { method: "POST", body: JSON.stringify(patch) });
-    applyState({ ...s, testnet: state.data.testnet, live_status: state.data.live_status,
-                 live_error: state.data.live_error, wallet_balance: state.data.wallet_balance,
-                 positions: state.data.positions });
+    // ``state.data`` is unset when the boot read failed (a slow or dead Bybit),
+    // so read it through a default rather than throwing and reporting a
+    // successful save as an error.
+    const prev = state.data || {};
+    applyState({ ...s, testnet: prev.testnet, live_status: prev.live_status,
+                 live_error: prev.live_error, wallet_balance: prev.wallet_balance,
+                 positions: prev.positions || [] });
     toast(okMsg);
     return true;
   } catch (e) {
@@ -879,7 +891,12 @@ $("logoutBtn").onclick = async () => { try { await api("/dashboard/logout", {met
 $("refreshBtn").onclick = () => { refresh(); refreshScan(); };
 
 $("tradingTrack").onclick = async () => {
-  const next = !state.data.trading_enabled;
+  const cur = state.data || {};
+  if (cur.trading_locked) {
+    toast("Locked off by TRADING_ENABLED=false in the environment", true);
+    return;
+  }
+  const next = !cur.trading_enabled;
   await postConfig({ trading_enabled: next }, next ? "Trading ON" : "Trading OFF");
 };
 

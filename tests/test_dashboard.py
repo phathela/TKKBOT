@@ -283,3 +283,25 @@ def test_state_exposes_pair_meta_for_the_editor(tmp_path):
     assert tc.get("/api/dashboard/state").json()["pair_meta"] == {
         "BTCUSDT": {"label": "btc", "qty": 0.005}
     }
+
+
+# ---- the dashboard shows, and cannot break, an env-locked kill switch ------
+
+
+def test_state_reports_a_locked_kill_switch(tmp_path):
+    tc, _ = build_app(tmp_path / "cfg.json", trading_enabled=False)
+    login(tc)
+    state = tc.get("/api/dashboard/state").json()
+    assert state["trading_locked"] is True
+    assert state["trading_enabled"] is False
+
+
+def test_enabling_trading_while_locked_is_refused_not_silently_ignored(tmp_path):
+    """"Saved" plus a bot that does nothing is the worst of both answers."""
+    tc, _ = build_app(tmp_path / "cfg.json", trading_enabled=False)
+    login(tc)
+    resp = tc.post("/api/dashboard/config", json={"trading_enabled": True})
+    assert resp.status_code == 400
+    assert "TRADING_ENABLED" in resp.json()["detail"]
+    assert tc.get("/api/dashboard/state").json()["trading_enabled"] is False
+
