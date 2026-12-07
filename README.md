@@ -152,6 +152,35 @@ documented stub that does nothing.
    every stored scan carries one.
 5. **Store + notify** — every scan is kept (SQLite, or JSON files) and optionally sent to
    Telegram with NEW markers and a "not financial advice" footer.
+6. **Trend history** — each symbol's `direction_bias` is compared with the trend already on
+   record. The same bias keeps the trend open (and counts the confirming scan); a different
+   one closes it at that scan's timestamp and opens the next, which is the change instant.
+   The dashboard shows, per symbol, *when* the current trend began and the **five trends
+   before it** as intervals — see below.
+
+### Trend changes
+
+A bias alone says nothing about whether it turned an hour ago or three weeks ago, so every
+symbol on the page — **BTC as the anchor plus the ten ranked rows** — carries its boundary:
+
+```
+BTC   trend  turned Bear 11.12.2026 12:00 UTC · 3 scans
+      ▸ 5 previous trends
+        01.12.2026 10:00 UTC → 11.12.2026 12:00 UTC · Bull · 41 scans
+        27.11.2026 18:00 UTC → 01.12.2026 10:00 UTC · Bear · 16 scans
+```
+
+The intervals live in `trend_history.json` beside the scan store (`/data` on Railway), written
+atomically, newest interval first-class and the open one never pruned. Twenty intervals are
+kept per symbol so the panel's five always have room behind them.
+
+Two deliberate rules:
+
+- **A dry run never writes history.** Bundled sample data must not become market history.
+- **A symbol missing from a scan does not end its trend.** The interval stays open and its
+  `last_seen` records the last scan that actually saw it, because a trend did not "end"
+  merely because the asset fell out of the top ten for a day.
+
 
 US market hours are respected: outside Mon–Fri 09:30–16:00 New York time the stock rows are
 flagged stale, but crypto is still scanned. Every provider has a timeout, retries with
@@ -230,7 +259,7 @@ app/
                       close, alert-template, opportunities)
   static/dashboard.html  Self-contained dashboard front-end (no build step)
 scanner/              Informational market scanner: providers, scoring, LLM, storage, API
-tests/                pytest suite (417 tests)
+tests/                pytest suite (436 tests)
 Procfile           web: uvicorn app.main:app --port $PORT
 runtime.txt        Python 3.12
 railway.json       Railway deploy config (healthcheck on /health)

@@ -40,6 +40,7 @@ from .schemas import (
     StockQuote,
 )
 from .storage import ScanStore, open_store
+from .trends import TrendStore
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,9 @@ class Scanner:
                 logger.info("Dry run: result not stored or delivered")
                 return result
             _safe_store(store, result)
+            # Only after a dry run has returned: a dry run is sample data and must
+            # never become market history.
+            _safe_record_trends(self.settings, result)
             if notify:
                 text = notifier.build_message(result, previous)
                 notifier.send_message(
@@ -486,6 +490,46 @@ def _safe_store(store: ScanStore, result: ScanResult) -> None:
         store.save(result)
     except Exception as exc:  # noqa: BLE001 — storage must never kill a scan
         logger.error("Could not store scan %s: %s", result.run_id, exc)
+
+
+def trend_observations(result: ScanResult) -> list[dict]:
+    """One bias observation per symbol: the BTC anchor plus the ranked items.
+
+    The anchor is included even when it did not rank, because BTC is pinned on
+    the dashboard and its trend is what the other rows are read against.
+    """
+    rows = []
+    if result.anchor is not None:
+        rows.append(result.anchor)
+    rows.extend(result.items)
+
+    seen: set[str] = set()
+    observations: list[dict] = []
+    for row in rows:
+        symbol = str(getattr(row, "symbol", "") or "").strip().upper()
+        if not symbol or symbol in seen:
+            continue
+        seen.add(symbol)
+        observations.append(
+            {
+                "symbol": symbol,
+                "bias": getattr(row, "direction_bias", None),
+                "confidence": getattr(row, "confidence", None),
+                "price": getattr(row, "price", None),
+            }
+        )
+    return observations
+
+
+def _safe_record_trends(settings: ScanSettings, result: ScanResult) -> None:
+    """Record this scan's biases, which is where a trend change gets its timestamp."""
+    observations = trend_observations(result)
+    if not observations:
+        return
+    try:
+        TrendStore(settings.trend_history_file()).record(observations, result.created_at)
+    except Exception as exc:  # noqa: BLE001 — history must never kill a scan
+        logger.error("Could not record trend history: %s", exc)
 
 
 def _load_fixture(name: str) -> list[dict]:

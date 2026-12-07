@@ -86,6 +86,9 @@ class ScanSettings(BaseSettings):
     # --- Files ---
     tech_universe_path: str = ""
     scoring_weights_path: str = ""
+    # Where the per-symbol trend intervals live (see scanner/trends.py). Empty =
+    # beside the scan store in SCAN_DATA_DIR (/data on Railway).
+    trend_history_path: str = ""
 
     # --- Behaviour ---
     log_level: str = "INFO"
@@ -139,6 +142,10 @@ class ScanSettings(BaseSettings):
     def tech_universe_file(self) -> Path:
         return Path(self.tech_universe_path) if self.tech_universe_path \
             else _PACKAGE_DIR / "tech_universe.json"
+
+    def trend_history_file(self) -> Path:
+        return Path(self.trend_history_path) if self.trend_history_path \
+            else self.data_dir() / "trend_history.json"
 
     def scoring_weights_file(self) -> Path:
         return Path(self.scoring_weights_path) if self.scoring_weights_path \

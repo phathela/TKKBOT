@@ -8,6 +8,7 @@ from app.runtime_config import RuntimeConfig
 from conftest import make_scan_settings, make_settings
 from scanner.schemas import AnchorItem, RankedItem, ScanResult
 from scanner.storage import SqliteStore
+from scanner.trends import TrendStore
 
 PASSWORD = "test-secret"
 
@@ -81,6 +82,7 @@ def test_no_scan_yet_is_a_state_not_an_error(tmp_path):
     tc, _ = build(tmp_path)
     body = get(tc).json()
     assert body["latest"] is None
+    assert body["trends"] == {}
     assert body["configured"] is True
     assert body["missing"] == []
     assert body["scan_times_utc"] == ["00:00", "06:00", "12:00", "18:00"]
@@ -154,3 +156,71 @@ def test_scheduler_state_is_reported(tmp_path):
     tc, _ = build(tmp_path, scan_scheduler_enabled=True)
     body = json.loads(get(tc).text)
     assert body["scheduler_enabled"] is True
+
+
+# ---- trend history --------------------------------------------------------
+
+
+def test_trend_history_is_served_for_the_anchor_and_the_ranked_rows(tmp_path):
+    tc, scan_settings = build(tmp_path)
+    SqliteStore(scan_settings.db_path()).save(sample_result())
+
+    store = TrendStore(scan_settings.trend_history_file())
+    store.record(
+        [{"symbol": "BTC", "bias": "bullish", "confidence": 55, "price": 67_120.0},
+         {"symbol": "AMD", "bias": "bearish", "confidence": 62, "price": 514.09}],
+        "2026-12-01T10:00:00+00:00",
+    )
+
+    trends = get(tc).json()["trends"]
+    assert set(trends) == {"BTC", "AMD"}          # anchor first, then the item
+    assert trends["BTC"]["current"]["bias"] == "bullish"
+    assert trends["AMD"]["current"]["bias"] == "bearish"
+    assert trends["BTC"]["current"]["since"] == "2026-12-01T10:00:00+00:00"
+    assert trends["AMD"]["previous"] == []
+
+
+def test_a_trend_change_carries_its_timestamp_and_the_five_before_it(tmp_path):
+    """"BTC turned Bear 11.12.2026 12:00" is the thing the page must show."""
+    tc, scan_settings = build(tmp_path)
+    SqliteStore(scan_settings.db_path()).save(sample_result())
+
+    store = TrendStore(scan_settings.trend_history_file())
+    for at, bias in [
+        ("2026-12-01T10:00:00+00:00", "bullish"),
+        ("2026-12-05T10:00:00+00:00", "bearish"),
+        ("2026-12-11T12:00:00+00:00", "bullish"),
+    ]:
+        store.record([{"symbol": "BTC", "bias": bias, "confidence": 55}], at)
+
+    btc = get(tc).json()["trends"]["BTC"]
+    assert btc["current"]["bias"] == "bullish"
+    assert btc["changed_at"] == "2026-12-11T12:00:00+00:00"
+    assert [p["bias"] for p in btc["previous"]] == ["bearish", "bullish"]
+    assert btc["previous"][0]["from"] == "2026-12-05T10:00:00+00:00"
+    assert btc["previous"][0]["to"] == "2026-12-11T12:00:00+00:00"
+    assert btc["changes"][0]["at"] == "2026-12-11T12:00:00+00:00"
+    assert btc["changes"][0]["from"] == "bearish"
+
+
+def test_a_symbol_with_no_history_simply_has_no_trend_block(tmp_path):
+    tc, scan_settings = build(tmp_path)
+    SqliteStore(scan_settings.db_path()).save(sample_result())
+    store = TrendStore(scan_settings.trend_history_file())
+    store.record([{"symbol": "BTC", "bias": "bullish", "confidence": 55}],
+                 "2026-12-01T10:00:00+00:00")
+
+    trends = get(tc).json()["trends"]
+    assert "BTC" in trends
+    assert "AMD" not in trends
+
+
+def test_a_corrupt_trend_file_does_not_break_the_page(tmp_path):
+    tc, scan_settings = build(tmp_path)
+    SqliteStore(scan_settings.db_path()).save(sample_result())
+    scan_settings.trend_history_file().write_text("not json", encoding="utf-8")
+
+    response = get(tc)
+    assert response.json()["trends"] == {}
+    assert response.json()["latest"]["run_id"] == "run-1"
+

@@ -130,6 +130,11 @@
   .scanrow .bias.bull{color:var(--buy)} .scanrow .bias.bear{color:var(--sell)}
   .scanrow .conf{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
   .scanrow .levels{font-size:12px;color:var(--muted);margin-top:4px}
+  /* trend boundary: when the bias changed, and the five before it */
+  .scanrow .trend{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
+                  font-size:12px;color:var(--muted);margin-top:6px}
+  .scanrow .trend .tag{font-size:9px}
+  .scanrow .trendprev{margin-top:2px}
   .scanrow .th{font-size:12.5px;margin-top:6px}
   .scanrow details{margin-top:6px;font-size:12px;color:var(--muted)}
   .scanrow summary{cursor:pointer}
@@ -656,6 +661,44 @@ function fmtUntil(iso) {
   const hours = Math.floor(mins / 60), rest = mins % 60;
   return "in " + hours + "h" + (rest ? " " + rest + "m" : "");
 }
+// A date *and* time: a trend boundary two weeks ago is useless as "14:00".
+function fmtStamp(iso) {
+  const t = Date.parse(iso);
+  if (isNaN(t)) return "—";
+  const d = new Date(t), p = n => String(n).padStart(2, "0");
+  return `${p(d.getUTCDate())}.${p(d.getUTCMonth() + 1)}.${d.getUTCFullYear()}`
+       + ` ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
+}
+function biasWord(bias) {
+  return bias === "bullish" ? "Bull" : bias === "bearish" ? "Bear" : "Flat";
+}
+function biasCls(bias) {
+  return bias === "bullish" ? "up" : bias === "bearish" ? "down" : "";
+}
+// When the trend last changed, and the five that came before it. The timestamp is
+// the whole point: "Bear" alone says nothing about whether it turned an hour ago
+// or three weeks ago.
+function trendHtml(trend) {
+  if (!trend || !trend.current) return "";
+  const cur = trend.current;
+  const since = fmtStamp(cur.since);
+  const scans = cur.scans ? ` · ${cur.scans} scan${cur.scans === 1 ? "" : "s"}` : "";
+  const head = trend.changed_at
+    ? `turned <b class="${biasCls(cur.bias)}">${biasWord(cur.bias)}</b> ${since}`
+    : `first seen <b class="${biasCls(cur.bias)}">${biasWord(cur.bias)}</b> ${since}`;
+  const previous = trend.previous || [];
+  const list = previous.length
+    ? `<details class="trendprev"><summary>${previous.length} previous trend${previous.length === 1 ? "" : "s"}</summary>
+         <ul>${previous.map(p => `<li>
+           <span class="mono">${fmtStamp(p.from)}</span> →
+           <span class="mono">${fmtStamp(p.to)}</span>
+           · <b class="${biasCls(p.bias)}">${biasWord(p.bias)}</b>${p.scans ? ` · ${p.scans} scans` : ""}
+         </li>`).join("")}</ul></details>`
+    : "";
+  return `<div class="trend"><span class="tag trend">trend</span>
+      <span>${head}</span><span class="muted">${scans}</span></div>
+    ${list}`;
+}
 
 function scanRowHtml(it, opts) {
   const bull = it.direction_bias === "bullish";
@@ -691,6 +734,7 @@ function scanRowHtml(it, opts) {
     </div>
     ${levels ? `<div class="levels mono">${esc(levels)}</div>` : ""}
     <div class="th">${esc(it.thesis)}</div>
+    ${trendHtml(opts.trend)}
     ${risks}
   </div>`;
 }
@@ -742,13 +786,16 @@ function renderScan(s) {
   }
 
   const newSet = new Set(latest.new_symbols || []);
+  const trends = s.trends || {};
   // BTC is pinned as the market anchor whether or not it made the Top 10. When
   // it did rank, its row carries the rank and is not repeated in the list.
   const anchor = latest.anchor || null;
   const items = (latest.items || []).filter(it => !anchor || it.symbol !== anchor.symbol);
   const rows = [];
-  if (anchor) rows.push(scanRowHtml(anchor, { anchor: true, isNew: false }));
-  rows.push(...items.map(it => scanRowHtml(it, { anchor: false, isNew: newSet.has(it.symbol) })));
+  if (anchor) rows.push(scanRowHtml(anchor, { anchor: true, isNew: false, trend: trends[anchor.symbol] }));
+  rows.push(...items.map(it => scanRowHtml(it, {
+    anchor: false, isNew: newSet.has(it.symbol), trend: trends[it.symbol],
+  })));
   $("scanRows").innerHTML = rows.join("");
 
   const extras = [];

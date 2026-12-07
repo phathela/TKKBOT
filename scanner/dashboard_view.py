@@ -16,6 +16,7 @@ from .config import ConfigError, ScanSettings, get_scan_settings
 from .lock import ScanLock
 from .scheduler import next_run_after
 from .storage import ScanStore, open_store
+from .trends import TrendStore, recent_changes, summarise
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,9 @@ class ScanDashboard:
             "storage_error": None,
             "latest": None,
             "history": [],
+            # Per-symbol trend intervals: when the bias last changed, and the five
+            # before it. Keyed by symbol, and only for symbols in the latest scan.
+            "trends": {},
         }
 
         # Names only, never values.
@@ -79,9 +83,47 @@ class ScanDashboard:
         else:
             snapshot["latest"] = latest
             snapshot["history"] = _preview(history)
+            snapshot["trends"] = _trends(settings, latest)
 
         snapshot["scan_running"] = _scan_running(settings)
         return snapshot
+
+
+def _scan_symbols(latest: dict) -> list[str]:
+    """The symbols the page shows: the BTC anchor first, then the ranked rows."""
+    symbols: list[str] = []
+    anchor = latest.get("anchor") or {}
+    if anchor.get("symbol"):
+        symbols.append(str(anchor["symbol"]).strip().upper())
+    for item in latest.get("items") or []:
+        symbol = str((item or {}).get("symbol") or "").strip().upper()
+        if symbol and symbol not in symbols:
+            symbols.append(symbol)
+    return symbols
+
+
+def _trends(settings: ScanSettings, latest: dict | None) -> dict:
+    """Current trend and the five behind it, for every symbol on the page."""
+    if not latest:
+        return {}
+    symbols = _scan_symbols(latest)
+    if not symbols:
+        return {}
+    try:
+        history = TrendStore(settings.trend_history_file()).load()
+    except Exception as exc:  # noqa: BLE001 — a bad file must not 500 the page
+        logger.warning("Dashboard: trend history unreadable: %s", exc)
+        return {}
+
+    trends: dict[str, dict] = {}
+    for symbol in symbols:
+        entry = history.get(symbol)
+        summary = summarise(entry)
+        if summary is None:
+            continue
+        summary["changes"] = recent_changes(entry)
+        trends[symbol] = summary
+    return trends
 
 
 def _scan_running(settings: ScanSettings) -> bool:
