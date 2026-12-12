@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from .providers.base import HttpClient, ProviderError
 from .schemas import RankedItem, ScanResult
@@ -12,7 +13,11 @@ TELEGRAM_MAX_CHARS = 4000  # the API caps at 4096; leave room for the footer
 FOOTER = "\N{WARNING SIGN} Not financial advice — informational only."
 
 
-def build_message(result: ScanResult, previous_symbols: set[str] | None = None) -> str:
+def build_message(
+    result: ScanResult,
+    previous_symbols: set[str] | None = None,
+    trend_changes: list[dict] | None = None,
+) -> str:
     previous = previous_symbols or set()
     market = "open" if result.market_open else "closed (stock data may be stale)"
     lines = [
@@ -21,6 +26,9 @@ def build_message(result: ScanResult, previous_symbols: set[str] | None = None) 
     ]
     if result.llm_fallback:
         lines.append("LLM unavailable — deterministic ranking")
+    # Above the rankings on purpose: a direction flip is the one line that
+    # changes what you do, so it should not have to be found eleven rows down.
+    lines.extend(_trend_lines(trend_changes))
     lines.append("")
     for item in result.items:
         lines.extend(_item_lines(item, previous))
@@ -31,6 +39,44 @@ def build_message(result: ScanResult, previous_symbols: set[str] | None = None) 
     lines.append(FOOTER)
     message = "\n".join(lines)
     return message[:TELEGRAM_MAX_CHARS]
+
+
+def _trend_lines(changes: list[dict] | None) -> list[str]:
+    """The changes this scan stamped, BTC first — it anchors everything else."""
+    if not changes:
+        return []
+    ordered = sorted(
+        changes,
+        key=lambda c: (
+            0 if str(c.get("symbol") or "").upper() == "BTC" else 1,
+            str(c.get("symbol") or ""),
+        ),
+    )
+    lines = ["", "\N{ANTICLOCKWISE DOWNWARDS AND UPWARDS OPEN CIRCLE ARROWS} Trend changes"]
+    for change in ordered[:10]:
+        lines.append(
+            f"   {change.get('symbol')}: {_bias_word(change.get('from'))} → "
+            f"{_bias_word(change.get('to'))} at {_stamp(change.get('at'))}"
+        )
+    return lines
+
+
+def _bias_word(bias) -> str:
+    return {"bullish": "Bull", "bearish": "Bear", "neutral": "Flat"}.get(
+        str(bias or "").lower(), str(bias or "?")
+    )
+
+
+def _stamp(iso) -> str:
+    """``2026-12-11T12:00:00+00:00`` → ``11.12.2026 12:00 UTC``."""
+    raw = str(iso or "")
+    try:
+        moment = datetime.fromisoformat(raw)
+    except ValueError:
+        return raw or "?"
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc)
+    return moment.strftime("%d.%m.%Y %H:%M UTC")
 
 
 def _item_lines(item: RankedItem, previous: set[str]) -> list[str]:

@@ -215,12 +215,79 @@ def test_a_symbol_with_no_history_simply_has_no_trend_block(tmp_path):
     assert "AMD" not in trends
 
 
-def test_a_corrupt_trend_file_does_not_break_the_page(tmp_path):
+def test_a_corrupt_trend_file_is_rebuilt_rather_than_breaking_the_page(tmp_path):
+    """The file is derived, so an unreadable one is re-derived, not fatal."""
     tc, scan_settings = build(tmp_path)
     SqliteStore(scan_settings.db_path()).save(sample_result())
     scan_settings.trend_history_file().write_text("not json", encoding="utf-8")
 
     response = get(tc)
-    assert response.json()["trends"] == {}
+    assert response.status_code == 200
     assert response.json()["latest"]["run_id"] == "run-1"
+    # Rebuilt from the stored scan instead of leaving the panel empty.
+    assert response.json()["trends"]["BTC"]["current"]["bias"] == "bullish"
+
+
+# ---- backfill: derive the trend file from the stored scans -----------------
+
+
+def scan_record(created_at, *, btc_bias, run_id):
+    return ScanResult(
+        run_id=run_id,
+        created_at=created_at,
+        market_open=True,
+        items=[
+            RankedItem(
+                rank=1, asset_type="stock", symbol="AMD", price=514.09,
+                volatility_pct=9.76, direction_bias="bullish", confidence=62,
+                thesis="Up 14% on the day.",
+            )
+        ],
+        anchor=AnchorItem(
+            asset_type="crypto", symbol="BTC", name="Bitcoin", price=67_120.0,
+            volatility_pct=3.9, direction_bias=btc_bias, confidence=55,
+            thesis="Holding above the range low.",
+        ),
+        new_symbols=["AMD"],
+    )
+
+
+def test_the_first_page_load_seeds_trends_from_the_stored_scans(tmp_path):
+    """A deployment that predates the feature must not open on a blank panel.
+
+    The trend file is a projection of the scan archive, so the page derives it
+    once and writes it back, rather than waiting days for new scans to build up.
+    """
+    tc, scan_settings = build(tmp_path)
+    store = SqliteStore(scan_settings.db_path())
+    store.save(scan_record("2026-12-01T10:00:00+00:00", btc_bias="bearish", run_id="r1"))
+    store.save(scan_record("2026-12-11T12:00:00+00:00", btc_bias="bullish", run_id="r2"))
+    assert not scan_settings.trend_history_file().exists()
+
+    trends = get(tc).json()["trends"]
+
+    btc = trends["BTC"]
+    assert btc["current"]["bias"] == "bullish"
+    assert btc["changed_at"] == "2026-12-11T12:00:00+00:00"
+    assert btc["previous"][0]["bias"] == "bearish"
+    assert btc["previous"][0]["to"] == "2026-12-11T12:00:00+00:00"
+    # Written once, so the next poll reads the file instead of replaying.
+    assert scan_settings.trend_history_file().exists()
+
+
+def test_seeding_does_not_overwrite_an_existing_history(tmp_path):
+    tc, scan_settings = build(tmp_path)
+    SqliteStore(scan_settings.db_path()).save(
+        scan_record("2026-12-11T12:00:00+00:00", btc_bias="bullish", run_id="r2")
+    )
+    TrendStore(scan_settings.trend_history_file()).record(
+        [{"symbol": "BTC", "bias": "bearish", "confidence": 55}],
+        "2026-11-01T09:00:00+00:00",
+    )
+
+    btc = get(tc).json()["trends"]["BTC"]
+    # The existing file wins: seeded history never rewrites a live one.
+    assert btc["current"]["bias"] == "bearish"
+    assert btc["current"]["since"] == "2026-11-01T09:00:00+00:00"
+
 

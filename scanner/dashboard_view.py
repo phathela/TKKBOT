@@ -16,7 +16,7 @@ from .config import ConfigError, ScanSettings, get_scan_settings
 from .lock import ScanLock
 from .scheduler import next_run_after
 from .storage import ScanStore, open_store
-from .trends import TrendStore, recent_changes, summarise
+from .trends import BACKFILL_DAYS, TrendStore, recent_changes, summarise
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,10 @@ class ScanDashboard:
     def __init__(self, settings: ScanSettings | None = None) -> None:
         self._settings = settings
         self._store: ScanStore | None = None
+        # One attempt per process: if the trend file cannot be written (a
+        # read-only volume), re-reading the whole archive on every 60s poll would
+        # be pure waste.
+        self._seed_attempted = False
 
     def _scan_settings(self) -> ScanSettings:
         return self._settings or get_scan_settings()
@@ -83,10 +87,58 @@ class ScanDashboard:
         else:
             snapshot["latest"] = latest
             snapshot["history"] = _preview(history)
-            snapshot["trends"] = _trends(settings, latest)
+            snapshot["trends"] = self._trends(settings, latest, store)
 
         snapshot["scan_running"] = _scan_running(settings)
         return snapshot
+
+    # -- trend history -----------------------------------------------------
+
+    def _trends(self, settings: ScanSettings, latest: dict | None, store) -> dict:
+        """Current trend and the five behind it, for every symbol on the page."""
+        if not latest:
+            return {}
+        symbols = _scan_symbols(latest)
+        if not symbols:
+            return {}
+        trend_store = TrendStore(settings.trend_history_file())
+        try:
+            history = trend_store.load()
+            if not history and not self._seed_attempted:
+                self._seed_attempted = True
+                history = self._seed_from_archive(settings, store, trend_store)
+        except Exception as exc:  # noqa: BLE001 — a bad file must not 500 the page
+            logger.warning("Dashboard: trend history unreadable: %s", exc)
+            return {}
+
+        trends: dict[str, dict] = {}
+        for symbol in symbols:
+            entry = history.get(symbol)
+            summary = summarise(entry)
+            if summary is None:
+                continue
+            summary["changes"] = recent_changes(entry)
+            trends[symbol] = summary
+        return trends
+
+    def _seed_from_archive(self, settings: ScanSettings, store, trend_store) -> dict:
+        """Build the trend file from scans stored before the feature existed.
+
+        The trend file is a projection of the scan archive, so nothing is lost by
+        deriving it — and it means the page shows real intervals immediately
+        rather than starting blank on the next scan.
+        """
+        if store is None:
+            return {}
+        try:
+            records = store.history(days=BACKFILL_DAYS)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Dashboard: could not read the scan archive: %s", exc)
+            return {}
+        history, applied = trend_store.rebuild(records)
+        if applied:
+            logger.info("Seeded trend history from %d stored scan(s)", applied)
+        return history
 
 
 def _scan_symbols(latest: dict) -> list[str]:
@@ -100,30 +152,6 @@ def _scan_symbols(latest: dict) -> list[str]:
         if symbol and symbol not in symbols:
             symbols.append(symbol)
     return symbols
-
-
-def _trends(settings: ScanSettings, latest: dict | None) -> dict:
-    """Current trend and the five behind it, for every symbol on the page."""
-    if not latest:
-        return {}
-    symbols = _scan_symbols(latest)
-    if not symbols:
-        return {}
-    try:
-        history = TrendStore(settings.trend_history_file()).load()
-    except Exception as exc:  # noqa: BLE001 — a bad file must not 500 the page
-        logger.warning("Dashboard: trend history unreadable: %s", exc)
-        return {}
-
-    trends: dict[str, dict] = {}
-    for symbol in symbols:
-        entry = history.get(symbol)
-        summary = summarise(entry)
-        if summary is None:
-            continue
-        summary["changes"] = recent_changes(entry)
-        trends[symbol] = summary
-    return trends
 
 
 def _scan_running(settings: ScanSettings) -> bool:

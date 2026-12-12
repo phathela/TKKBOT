@@ -38,6 +38,11 @@ MAX_INTERVALS = 20
 # How many closed intervals the dashboard shows behind the current trend.
 PREVIOUS = 5
 
+# How far back a first-time seed reads the scan archive. Four scans a day, so a
+# few hundred records: enough to have real history, small enough to replay on a
+# single page load.
+BACKFILL_DAYS = 120
+
 
 def update(history: dict, observations: list[dict], at: str) -> dict:
     """Apply one scan's observations to ``history`` and return the new history.
@@ -131,6 +136,81 @@ def recent_changes(entry: dict | None, limit: int = PREVIOUS) -> list[dict]:
     return events
 
 
+def observations_from_record(record: dict) -> list[dict]:
+    """One bias observation per symbol in a *stored* scan payload.
+
+    Works on the JSON shape (``items`` plus an optional ``anchor``), so the live
+    scan, the dashboard and a backfill all extract the same way — the trend file
+    is a projection of the scan archive and must not depend on which path wrote it.
+    """
+    if not isinstance(record, dict):
+        return []
+    rows: list[dict] = []
+    anchor = record.get("anchor")
+    if isinstance(anchor, dict):
+        rows.append(anchor)
+    rows.extend(row for row in (record.get("items") or []) if isinstance(row, dict))
+
+    seen: set[str] = set()
+    observations: list[dict] = []
+    for row in rows:
+        symbol = str(row.get("symbol") or "").strip().upper()
+        if not symbol or symbol in seen:
+            continue
+        seen.add(symbol)
+        observations.append(
+            {
+                "symbol": symbol,
+                "bias": row.get("direction_bias"),
+                "confidence": row.get("confidence"),
+                "price": row.get("price"),
+            }
+        )
+    return observations
+
+
+def changes_at(history: dict, at: str) -> list[dict]:
+    """The trend changes the scan at ``at`` produced: what turned into what."""
+    changes: list[dict] = []
+    for symbol, entry in (history or {}).items():
+        for interval in ((entry or {}).get("intervals") or []):
+            if not isinstance(interval, dict):
+                continue
+            if interval.get("since") == at and interval.get("came_from"):
+                changes.append(
+                    {
+                        "symbol": symbol,
+                        "from": interval.get("came_from"),
+                        "to": interval.get("bias"),
+                        "at": at,
+                    }
+                )
+    return changes
+
+
+def replay(history: dict, records: list[dict]) -> tuple[dict, int]:
+    """Apply stored scans oldest-first. Returns ``(history, scans_applied)``.
+
+    Dry runs are skipped for the same reason the scan path never records them:
+    sample data is not market history. A record with no timestamp, or with
+    nothing recognisable in it, is skipped rather than guessed at.
+    """
+    ordered = sorted(
+        (r for r in (records or []) if isinstance(r, dict) and not r.get("dry_run")),
+        key=lambda r: str(r.get("created_at") or ""),
+    )
+    updated = copy.deepcopy(history) if isinstance(history, dict) else {}
+    applied = 0
+    for record in ordered:
+        at = str(record.get("created_at") or "").strip()
+        observations = observations_from_record(record)
+        if not at or not observations:
+            continue
+        updated = update(updated, observations, at)
+        applied += 1
+    return updated, applied
+
+
 class TrendStore:
     """The JSON file behind the history. Every failure is non-fatal."""
 
@@ -172,6 +252,19 @@ class TrendStore:
             history = update(self.load(), observations, at)
             self.save(history)
             return history
+
+    def rebuild(self, records: list[dict]) -> tuple[dict, int]:
+        """Replay a scan archive and replace the file with the result.
+
+        Used to seed the history from scans that predate the feature. Rebuilding
+        is safe because the trend file is derived: replaying the same archive
+        twice produces the same intervals.
+        """
+        with self._lock:
+            history, applied = replay({}, records)
+            if applied:
+                self.save(history)
+            return history, applied
 
 
 def _open(bias: str, at: str, observation: dict, *, came_from: str | None = None) -> dict:

@@ -40,7 +40,12 @@ from .schemas import (
     StockQuote,
 )
 from .storage import ScanStore, open_store
-from .trends import TrendStore
+from .trends import (
+    BACKFILL_DAYS,
+    TrendStore,
+    changes_at,
+    observations_from_record,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,10 +87,13 @@ class Scanner:
                 return result
             _safe_store(store, result)
             # Only after a dry run has returned: a dry run is sample data and must
-            # never become market history.
-            _safe_record_trends(self.settings, result)
+            # never become market history. The changes it reports go into the
+            # Telegram message, where a direction flip is the most useful line.
+            trend_changes = _safe_record_trends(self.settings, store, result)
             if notify:
-                text = notifier.build_message(result, previous)
+                text = notifier.build_message(
+                    result, previous, trend_changes=trend_changes
+                )
                 notifier.send_message(
                     text,
                     token=self.settings.telegram_bot_token,
@@ -496,40 +504,40 @@ def trend_observations(result: ScanResult) -> list[dict]:
     """One bias observation per symbol: the BTC anchor plus the ranked items.
 
     The anchor is included even when it did not rank, because BTC is pinned on
-    the dashboard and its trend is what the other rows are read against.
+    the dashboard and its trend is what the other rows are read against. The
+    extraction itself lives in :mod:`scanner.trends` so a backfill replay and a
+    live scan cannot drift apart.
     """
-    rows = []
-    if result.anchor is not None:
-        rows.append(result.anchor)
-    rows.extend(result.items)
-
-    seen: set[str] = set()
-    observations: list[dict] = []
-    for row in rows:
-        symbol = str(getattr(row, "symbol", "") or "").strip().upper()
-        if not symbol or symbol in seen:
-            continue
-        seen.add(symbol)
-        observations.append(
-            {
-                "symbol": symbol,
-                "bias": getattr(row, "direction_bias", None),
-                "confidence": getattr(row, "confidence", None),
-                "price": getattr(row, "price", None),
-            }
-        )
-    return observations
+    return observations_from_record(result.model_dump())
 
 
-def _safe_record_trends(settings: ScanSettings, result: ScanResult) -> None:
-    """Record this scan's biases, which is where a trend change gets its timestamp."""
+def _safe_record_trends(
+    settings: ScanSettings, store: ScanStore, result: ScanResult
+) -> list[dict]:
+    """Record this scan's biases; return the trend changes it produced.
+
+    On the first run after the feature ships the history file is absent, so it is
+    seeded from the scans already in the archive — the file is a projection of
+    that archive, so a deployment does not have to start from an empty page.
+    """
     observations = trend_observations(result)
     if not observations:
-        return
+        return []
+    trend_store = TrendStore(settings.trend_history_file())
     try:
-        TrendStore(settings.trend_history_file()).record(observations, result.created_at)
+        if not trend_store.load():
+            history, applied = trend_store.rebuild(store.history(days=BACKFILL_DAYS))
+            if applied:
+                logger.info(
+                    "Seeded trend history from %d stored scan(s); this scan included",
+                    applied,
+                )
+                return changes_at(history, result.created_at)
+        history = trend_store.record(observations, result.created_at)
+        return changes_at(history, result.created_at)
     except Exception as exc:  # noqa: BLE001 — history must never kill a scan
         logger.error("Could not record trend history: %s", exc)
+        return []
 
 
 def _load_fixture(name: str) -> list[dict]:

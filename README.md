@@ -174,6 +174,22 @@ The intervals live in `trend_history.json` beside the scan store (`/data` on Rai
 atomically, newest interval first-class and the open one never pruned. Twenty intervals are
 kept per symbol so the panel's five always have room behind them.
 
+**Backfill.** The file is a projection of the scan archive, so the first page load (or the
+first live scan) after this ships derives it from the scans already stored — up to 120 days —
+instead of starting blank. That is why the panel has real intervals immediately rather than
+waiting days for new scans. A re-derivation is deterministic: replaying the same archive twice
+gives the same history, and an unreadable file is rebuilt rather than being fatal.
+
+**Telegram.** Every stored scan carries the changes it produced, and the Telegram message puts
+them above the rankings where they belong:
+
+```
+🔄 Trend changes
+   BTC: Bull → Bear at 11.12.2026 12:00 UTC
+   AMD: Bear → Bull at 11.12.2026 12:00 UTC
+```
+BTC is listed first (it anchors everything else) and the block is capped at ten symbols.
+
 Two deliberate rules:
 
 - **A dry run never writes history.** Bundled sample data must not become market history.
@@ -259,7 +275,7 @@ app/
                       close, alert-template, opportunities)
   static/dashboard.html  Self-contained dashboard front-end (no build step)
 scanner/              Informational market scanner: providers, scoring, LLM, storage, API
-tests/                pytest suite (436 tests)
+tests/                pytest suite (449 tests)
 Procfile           web: uvicorn app.main:app --port $PORT
 runtime.txt        Python 3.12
 railway.json       Railway deploy config (healthcheck on /health)

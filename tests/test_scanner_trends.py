@@ -9,7 +9,10 @@ from scanner.trends import (
     MAX_INTERVALS,
     PREVIOUS,
     TrendStore,
+    changes_at,
+    observations_from_record,
     recent_changes,
+    replay,
     summarise,
     update,
 )
@@ -164,29 +167,36 @@ def test_a_failed_write_raises_so_the_caller_can_log_it(tmp_path):
 # ---- wiring: a scan records it, a dry run does not -------------------------
 
 
-def sample_result(created_at="2026-12-01T10:00:00+00:00"):
+def sample_result(
+    created_at="2026-12-01T10:00:00+00:00",
+    *,
+    btc_bias="bearish",
+    amd_bias="bullish",
+    run_id="run-1",
+):
     return ScanResult(
-        run_id="run-1",
+        run_id=run_id,
         created_at=created_at,
         market_open=True,
         items=[
             RankedItem(
                 rank=1, asset_type="stock", symbol="AMD", price=100.0,
-                direction_bias="bullish", confidence=60, thesis="Up on the day.",
+                direction_bias=amd_bias, confidence=60, thesis="Up on the day.",
             )
         ],
         anchor=AnchorItem(
             asset_type="crypto", symbol="BTC", name="Bitcoin", price=67_120.0,
-            direction_bias="bearish", confidence=55, thesis="Below the range high.",
+            direction_bias=btc_bias, confidence=55, thesis="Below the range high.",
         ),
     )
 
 
 def test_a_live_scan_records_the_anchor_and_every_ranked_symbol(tmp_path):
     from scanner.run import _safe_record_trends
+    from scanner.storage import JsonFileStore
 
     settings = make_scan_settings(scan_data_dir=str(tmp_path))
-    _safe_record_trends(settings, sample_result())
+    _safe_record_trends(settings, JsonFileStore(tmp_path), sample_result())
 
     history = TrendStore(settings.trend_history_file()).load()
     assert summarise(history["BTC"])["current"]["bias"] == "bearish"
@@ -199,3 +209,95 @@ def test_a_dry_run_writes_no_history(tmp_path):
     settings = make_scan_settings(scan_data_dir=str(tmp_path), scan_db_path="")
     Scanner(settings).run(dry_run=True, notify=False)
     assert not (tmp_path / "trend_history.json").exists()
+
+
+# ---- backfill: the trend file is a projection of the scan archive ----------
+
+
+def record(at, *, btc="bearish", amd="bullish", dry_run=False):
+    return sample_result(at, btc_bias=btc, amd_bias=amd).model_dump() | {
+        "dry_run": dry_run
+    }
+
+
+def test_observations_are_read_from_a_stored_payload():
+    observations = observations_from_record(record("2026-12-01T10:00:00+00:00"))
+    assert [o["symbol"] for o in observations] == ["BTC", "AMD"]  # anchor first
+    assert observations[0]["bias"] == "bearish"
+    assert observations_from_record(None) == []
+    assert observations_from_record({}) == []
+
+
+def test_changes_at_reports_only_the_scan_that_made_the_change():
+    history = update({}, [obs("BTC", "bullish")], "2026-12-01T10:00:00+00:00")
+    history = update(history, [obs("BTC", "bearish")], "2026-12-11T12:00:00+00:00")
+
+    assert changes_at(history, "2026-12-11T12:00:00+00:00") == [
+        {
+            "symbol": "BTC",
+            "from": "bullish",
+            "to": "bearish",
+            "at": "2026-12-11T12:00:00+00:00",
+        }
+    ]
+    # The earlier scan only opened the first interval: no change to report.
+    assert changes_at(history, "2026-12-01T10:00:00+00:00") == []
+
+
+def test_replay_walks_the_archive_oldest_first_and_skips_dry_runs():
+    records = [
+        record("2026-12-11T12:00:00+00:00", btc="bullish", amd="bearish"),
+        record("2026-12-01T10:00:00+00:00", btc="bearish", amd="bullish"),
+        record("2026-12-05T10:00:00+00:00", btc="bearish", dry_run=True),
+    ]
+    history, applied = replay({}, records)
+
+    assert applied == 2  # the dry run is not market history
+    btc = summarise(history["BTC"])
+    assert btc["current"]["bias"] == "bullish"
+    assert btc["previous"][0]["bias"] == "bearish"
+    # The dry run would have kept it bearish; skipping it is the point.
+    assert btc["changed_at"] == "2026-12-11T12:00:00+00:00"
+
+
+def test_rebuilding_twice_gives_the_same_history(tmp_path):
+    records = [
+        record("2026-12-01T10:00:00+00:00"),
+        record("2026-12-11T12:00:00+00:00", btc="bullish"),
+    ]
+    store = TrendStore(tmp_path / "trend_history.json")
+    first, applied = store.rebuild(records)
+    second, _ = store.rebuild(records)
+
+    assert applied == 2
+    assert first == second
+    assert summarise(store.load()["BTC"])["changed_at"] == "2026-12-11T12:00:00+00:00"
+
+
+def test_the_first_live_scan_seeds_from_the_archive_then_reports_its_change(tmp_path):
+    """A deployment that predates the feature must not start from a blank page."""
+    from scanner.run import _safe_record_trends
+    from scanner.storage import JsonFileStore
+
+    settings = make_scan_settings(scan_data_dir=str(tmp_path))
+    archive = JsonFileStore(tmp_path)
+    archive.save(sample_result("2026-12-01T10:00:00+00:00", btc_bias="bearish", run_id="r1"))
+    latest = sample_result("2026-12-11T12:00:00+00:00", btc_bias="bullish", run_id="r2")
+    archive.save(latest)
+
+    changes = _safe_record_trends(settings, archive, latest)
+
+    history = TrendStore(settings.trend_history_file()).load()
+    btc = summarise(history["BTC"])
+    assert btc["current"]["bias"] == "bullish"
+    assert btc["previous"][0]["from"] == "2026-12-01T10:00:00+00:00"
+    # The seeding pass also knows this scan flipped, so Telegram can say so.
+    assert changes == [
+        {
+            "symbol": "BTC",
+            "from": "bearish",
+            "to": "bullish",
+            "at": "2026-12-11T12:00:00+00:00",
+        }
+    ]
+
