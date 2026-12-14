@@ -82,6 +82,7 @@ class BybitClient:
         self._lot_cache: dict[str, LotFilter] = {}
         self._pairs_cache: list[str] | None = None
         self._pairs_cache_ts: float = 0.0
+        self._kline_cache: dict[tuple[str, str, int], tuple[float, list[dict]]] = {}
 
     # ------------------------------------------------------------------ reads
 
@@ -233,6 +234,46 @@ class BybitClient:
             return bool(resp.get("result", {}).get("list"))
         except Exception:  # noqa: BLE001
             return False
+
+    def get_klines(
+        self, symbol: str, interval: str = "60", limit: int = 200, *, max_age: float = 45.0
+    ) -> list[dict]:
+        """OHLCV candles for the dashboard chart, oldest first.
+
+        Public data, so no keys are needed; results are cached for ``max_age``
+        seconds so a dashboard refresh does not spend a Bybit request each time.
+        """
+        limit = max(1, min(int(limit), 1000))
+        key = (symbol, str(interval), limit)
+        now = time.time()
+        cached = self._kline_cache.get(key)
+        if cached is not None and now - cached[0] <= max_age:
+            return list(cached[1])
+        try:
+            resp = self.session.get_kline(
+                category="linear", symbol=symbol, interval=str(interval), limit=limit
+            )
+        except Exception as e:  # noqa: BLE001
+            raise BybitError(f"get_kline failed for {symbol}: {e}") from e
+        rows = (resp or {}).get("result", {}).get("list", []) or []
+        candles: list[dict] = []
+        for row in rows:
+            try:
+                candles.append(
+                    {
+                        "t": int(row[0]),
+                        "o": float(row[1]),
+                        "h": float(row[2]),
+                        "l": float(row[3]),
+                        "c": float(row[4]),
+                        "v": float(row[5]) if len(row) > 5 else 0.0,
+                    }
+                )
+            except (TypeError, ValueError, IndexError):
+                continue
+        candles.sort(key=lambda c: c["t"])  # Bybit sends newest first
+        self._kline_cache[key] = (now, candles)
+        return list(candles)
 
     def get_lot_filter(self, symbol: str) -> LotFilter:
         """The symbol's size rules (step, floors, market ceiling), cached.

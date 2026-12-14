@@ -160,6 +160,20 @@
   .chatcompose input{flex:1}
   .chatcompose button{flex:0 0 auto}
   .chatempty{color:var(--muted);font-size:13px;padding:6px 2px}
+  /* chat price chart */
+  .chartbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+  .charttitle{font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;
+              color:var(--muted)}
+  .chartlegend{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+  .chartlegend span{display:inline-flex;align-items:center;gap:5px}
+  .chartlegend i{width:9px;height:9px;border-radius:2px;display:inline-block}
+  .chartranges{display:flex;gap:4px;margin-left:auto}
+  .chartranges button{padding:3px 9px;font-size:11px;border-radius:999px;background:transparent;
+                      border:1px solid var(--border);color:var(--muted);font-weight:600}
+  .chartranges button.on{background:var(--panel2);border-color:var(--accent);color:var(--text)}
+  .chartwrap{border:1px solid var(--border);border-radius:10px;background:var(--bg);
+             padding:4px 4px 0;margin-bottom:8px;position:relative;overflow:hidden}
+  .chartwrap canvas{display:block;width:100%;height:240px}
   .scanrow summary{cursor:pointer}
   .scanrow ul{margin:4px 0 0 16px;padding:0}
   .scanhist{font-size:12px;color:var(--muted);margin-top:10px}
@@ -297,6 +311,13 @@
 
       <div class="card">
         <div class="chatsyms" id="chatSymbols"></div>
+        <div class="chartbar">
+          <span class="charttitle" id="chartTitle">Price chart</span>
+          <span class="chartlegend" id="chartLegend"></span>
+          <span class="chartranges" id="chartRanges"></span>
+        </div>
+        <div class="chartwrap"><canvas id="chatChart"></canvas></div>
+        <p class="hint" id="chartHint"></p>
         <div class="chatthread" id="chatThread"></div>
         <div class="row chatcompose">
           <input type="text" id="chatInput" maxlength="2000" autocomplete="off"
@@ -942,6 +963,7 @@ async function loadChat(symbol) {
   try {
     const q = symbol ? "?symbol=" + encodeURIComponent(symbol) : "";
     renderChat(await api("/api/dashboard/chat" + q));
+    loadChart(chatSymbol);
   } catch (e) {
     if (e.message === "auth") return;
     $("chatErr").textContent = "Could not load the chat: " + describeErr(e);
@@ -1006,6 +1028,226 @@ async function postChat() {
 
 $("chatSend").onclick = postChat;
 $("chatInput").addEventListener("keydown", e => { if (e.key === "Enter") postChat(); });
+
+/* ---------- chat price chart ----------
+   Real Bybit candles, drawn by hand on a canvas so the page keeps needing no
+   build step and no third-party script. The shaded bands are the same trend
+   intervals the thread below lists: green Bull, red Bear, grey Flat, with a
+   divider at each change, exactly like reading the setup off a TV chart. */
+const CHART_RANGES = [["60", "1h"], ["240", "4h"], ["D", "1d"]];
+const CHART_BIAS = {
+  bullish: { fill: "rgba(46,204,113,.15)", line: "#2ecc71", word: "Bull" },
+  bearish: { fill: "rgba(255,92,92,.15)", line: "#ff5c5c", word: "Bear" },
+  flat: { fill: "rgba(139,147,163,.13)", line: "#8b93a3", word: "Flat" },
+};
+let chartData = null, chartRange = "60";
+
+async function loadChart(symbol) {
+  const who = symbol || chatSymbol;
+  if (!who) return;
+  const q = "?symbol=" + encodeURIComponent(who)
+    + "&interval=" + encodeURIComponent(chartRange);
+  try {
+    chartData = await api("/api/dashboard/chat/chart" + q);
+  } catch (e) {
+    if (e.message === "auth") return;
+    chartData = { candles: [], trends: [], error: describeErr(e) };
+  }
+  renderChartChrome();
+  drawChart();
+}
+
+function renderChartChrome() {
+  const d = chartData || {};
+  $("chartTitle").textContent =
+    ((d.symbol || "price chart") + " · " + (d.interval_label || "")).trim();
+  $("chartLegend").innerHTML =
+    `<span><i style="background:#2ecc71"></i>Bull</span>`
+    + `<span><i style="background:#ff5c5c"></i>Bear</span>`
+    + `<span><i style="background:#8b93a3"></i>Flat</span>`;
+  $("chartRanges").innerHTML = CHART_RANGES.map(([v, label]) =>
+    `<button data-range="${esc(v)}" class="${v === chartRange ? "on" : ""}">${esc(label)}</button>`
+  ).join("");
+  $("chartRanges").querySelectorAll("[data-range]").forEach(b =>
+    b.onclick = () => { chartRange = b.dataset.range; loadChart(chatSymbol); });
+  const n = (d.candles || []).length;
+  const bands = (d.trends || []).length;
+  $("chartHint").textContent = d.error
+    ? "Chart unavailable: " + d.error
+    : !n ? "No candles in this range yet."
+    : `${n} × ${d.interval_label || "1h"} candles · last ${fmtScanPrice(d.last)} · `
+      + `${bands} trend band${bands === 1 ? "" : "s"} · times in ${TZ.label}`;
+}
+
+function chartTick(ms) {
+  const p = new Intl.DateTimeFormat("en-GB", {
+    timeZone: TZ.name, day: "2-digit", month: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(ms)).reduce((o, x) => { o[x.type] = x.value; return o; }, {});
+  return `${p.day}.${p.month} ${p.hour}:${p.minute}`;
+}
+
+function drawChart() {
+  const canvas = $("chatChart");
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = Math.max(300, canvas.clientWidth || 640);
+  const cssH = Math.max(160, canvas.clientHeight || 240);
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const candles = (chartData && chartData.candles) || [];
+  const trends = (chartData && chartData.trends) || [];
+  const padL = 10, padR = 68, padT = 20, padB = 22;
+  const plotW = Math.max(20, cssW - padL - padR);
+  const plotH = Math.max(20, cssH - padT - padB);
+  const FONT = "ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif";
+
+  if (!candles.length) {
+    ctx.fillStyle = "#8b93a3";
+    ctx.font = "12px " + FONT;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(chartData && chartData.error ? "chart unavailable" : "no candles",
+                 cssW / 2, cssH / 2);
+    return;
+  }
+
+  const t0 = candles[0].t, t1 = candles[candles.length - 1].t;
+  const span = t1 - t0 || 1;
+  const slot = plotW / candles.length;
+  const xC = i => padL + slot * (i + 0.5);
+  const xAt = ms => padL + Math.max(0, Math.min(1, (ms - t0) / span)) * plotW;
+
+  let lo = Infinity, hi = -Infinity;
+  for (const c of candles) {
+    if (c.l < lo) lo = c.l;
+    if (c.h > hi) hi = c.h;
+  }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) {
+    const base = Number.isFinite(hi) ? hi : 1;
+    lo = base * 0.99; hi = base * 1.01;
+  }
+  const padY = (hi - lo) * 0.08 || hi * 0.01 || 1;
+  lo -= padY; hi += padY;
+  const yAt = v => padT + ((hi - v) / (hi - lo)) * plotH;
+
+  // ---- trend bands (behind everything), clipped to the price area
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(padL, padT, plotW, plotH);
+  ctx.clip();
+  const drawn = [];
+  for (const tr of trends) {
+    const from = Date.parse(tr.from);
+    if (!Number.isFinite(from)) continue;
+    const to = tr.to ? Date.parse(tr.to) : t1;
+    const style = CHART_BIAS[tr.bias] || CHART_BIAS.flat;
+    const xa = xAt(from);
+    const xb = xAt(Number.isFinite(to) ? to : t1);
+    if (xb - xa < 0.5) continue;
+    ctx.fillStyle = style.fill;
+    ctx.fillRect(xa, padT, xb - xa, plotH);
+    drawn.push({ xa, xb, style });
+  }
+  ctx.restore();
+
+  // ---- horizontal grid + price axis
+  ctx.font = "10px " + FONT;
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  const levels = 4;
+  for (let i = 0; i <= levels; i++) {
+    const v = lo + ((hi - lo) * i) / levels;
+    const y = yAt(v);
+    ctx.strokeStyle = "rgba(148,163,184,.13)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, Math.round(y) + 0.5);
+    ctx.lineTo(padL + plotW, Math.round(y) + 0.5);
+    ctx.stroke();
+    ctx.fillStyle = "#8b93a3";
+    ctx.fillText(fmtScanPrice(v), padL + plotW + 6, y);
+  }
+
+  // ---- candles
+  const bodyW = Math.max(1, Math.min(9, slot * 0.66));
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i], x = xC(i);
+    const up = c.c >= c.o;
+    const col = up ? "#2ecc71" : "#ff5c5c";
+    const yo = yAt(c.o), yc = yAt(c.c);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(Math.round(x) + 0.5, yAt(c.h));
+    ctx.lineTo(Math.round(x) + 0.5, yAt(c.l));
+    ctx.stroke();
+    ctx.fillStyle = col;
+    const top = Math.min(yo, yc);
+    ctx.fillRect(Math.round(x - bodyW / 2), top, Math.max(1, Math.round(bodyW)),
+                 Math.max(1, Math.abs(yc - yo)));
+  }
+
+  // ---- change dividers + bias chips, so a Bull→Bear flip is visible on price
+  ctx.font = "600 10px " + FONT;
+  ctx.textAlign = "left";
+  for (const band of drawn) {
+    if (band.xb - band.xa < 3) continue;
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = band.style.line;
+    ctx.globalAlpha = 0.7;
+    ctx.beginPath();
+    ctx.moveTo(Math.round(band.xa) + 0.5, padT);
+    ctx.lineTo(Math.round(band.xa) + 0.5, padT + plotH);
+    ctx.stroke();
+    ctx.restore();
+    if (band.xb - band.xa < 30) continue;
+    const w = ctx.measureText(band.style.word).width + 10;
+    if (band.xa + w + 4 > padL + plotW) continue;
+    ctx.fillStyle = "rgba(15,17,21,.78)";
+    ctx.fillRect(band.xa + 3, padT + 3, w, 14);
+    ctx.fillStyle = band.style.line;
+    ctx.fillText(band.style.word, band.xa + 8, padT + 10);
+  }
+
+  // ---- last price
+  const last = candles[candles.length - 1].c;
+  const yl = yAt(last);
+  ctx.save();
+  ctx.setLineDash([4, 3]);
+  ctx.strokeStyle = "#4c8dff";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padL, Math.round(yl) + 0.5);
+  ctx.lineTo(padL + plotW, Math.round(yl) + 0.5);
+  ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = "#4c8dff";
+  ctx.fillRect(padL + plotW + 2, yl - 7, padR - 6, 14);
+  ctx.fillStyle = "#fff";
+  ctx.font = "700 10px " + FONT;
+  ctx.fillText(fmtScanPrice(last), padL + plotW + 6, yl);
+
+  // ---- time axis, in the display zone
+  ctx.fillStyle = "#8b93a3";
+  ctx.font = "10px " + FONT;
+  ctx.textBaseline = "top";
+  const ticks = Math.min(4, candles.length);
+  for (let i = 0; i < ticks; i++) {
+    const idx = ticks === 1 ? 0 : Math.round((i * (candles.length - 1)) / (ticks - 1));
+    const label = chartTick(candles[idx].t);
+    ctx.textAlign = i === 0 ? "left" : (i === ticks - 1 ? "right" : "center");
+    const tx = i === 0 ? padL : (i === ticks - 1 ? padL + plotW : xC(idx));
+    ctx.fillText(label, tx, padT + plotH + 6);
+  }
+}
+
+window.addEventListener("resize", () => { if (chartData) drawChart(); });
 
 /* ---------- actions ---------- */
 // Auto-refresh keeps the live block (wallet, banners, position rows, hint)

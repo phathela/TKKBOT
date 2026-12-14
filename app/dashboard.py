@@ -32,6 +32,17 @@ _COOKIE = "tkkbot_session"
 _COOKIE_TTL = 7 * 24 * 3600  # 7 days
 _HTML = Path(__file__).resolve().parent / "static" / "dashboard.html"
 
+# Bybit kline interval codes the chart will serve, with their axis labels.
+_INTERVAL_LABELS = {
+    "5": "5m",
+    "15": "15m",
+    "60": "1h",
+    "240": "4h",
+    "720": "12h",
+    "D": "1d",
+}
+_KLINE_INTERVALS = frozenset(_INTERVAL_LABELS)
+
 
 def _sign(secret: str, expiry: str) -> str:
     return hmac.new(secret.encode("utf-8"), expiry.encode("utf-8"),
@@ -133,6 +144,49 @@ def create_dashboard_router(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "note": note, "persistent": chat_store.persistent}
+
+    @router.get("/api/dashboard/chat/chart", dependencies=[Depends(require_session)])
+    def chat_chart(symbol: str = "", interval: str = "60", limit: int = 200):
+        """Candles for the chat chart, with the recorded trend intervals on top.
+
+        The candles are Bybit public market data; the intervals are the same rows
+        the thread lists, so the chart and the messages cannot disagree. A Bybit
+        failure is reported in ``error`` with HTTP 200 rather than failing the
+        request: the chart is decoration around a thread that still has to render.
+        """
+        symbols = chat_symbols()
+        chosen = (symbol or symbols[0]).strip().upper()
+        if chosen not in symbols:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{chosen} has no chat. Monitored: {', '.join(symbols)}",
+            )
+        pair = _pair_symbol(chosen)
+        step = interval if interval in _KLINE_INTERVALS else "60"
+        payload = {
+            "chat_symbol": chosen,
+            "symbol": pair,
+            "interval": step,
+            "interval_label": _INTERVAL_LABELS.get(step, f"{step}m"),
+            "candles": [],
+            "trends": _chart_trends(trend_entry(chosen)),
+            "timezone": describe_timezone(settings.tz_name),
+            "last": None,
+            "error": None,
+        }
+        try:
+            candles = client.get_klines(pair, step, max(20, min(int(limit), 400)))
+        except BybitError as exc:
+            payload["error"] = str(exc)
+        except Exception as exc:  # noqa: BLE001 — chart failure must not break the page
+            payload["error"] = f"{type(exc).__name__}: {exc}"
+        else:
+            if candles:
+                payload["candles"] = candles
+                payload["last"] = candles[-1]["c"]
+            else:
+                payload["error"] = f"Bybit returned no candles for {pair}"
+        return payload
 
 
     @router.get("/dashboard")
@@ -313,6 +367,30 @@ def _webhook_url(request: Request, settings: Settings) -> str:
         if base.startswith("http://") and not _PRIVATE_HOST_RE.match(host):
             base = "https://" + base[len("http://"):]
     return f"{base}/webhook/tradingview"
+
+
+def _pair_symbol(symbol: str) -> str:
+    """The Bybit pair behind a chat symbol (the chat says ``BTC``, Bybit ``BTCUSDT``)."""
+    return symbol if symbol.endswith("USDT") else f"{symbol}USDT"
+
+
+def _chart_trends(entry: dict | None) -> list[dict]:
+    """Trend intervals in chart order, oldest first, for the price overlay."""
+    rows = []
+    for interval in (entry or {}).get("intervals") or []:
+        if not isinstance(interval, dict):
+            continue
+        since = interval.get("since")
+        if not since:
+            continue
+        rows.append(
+            {
+                "from": str(since),
+                "to": str(interval["until"]) if interval.get("until") else None,
+                "bias": str(interval.get("bias") or "flat"),
+            }
+        )
+    return rows
 
 
 def _latest_price(record: dict, symbol: str) -> float | None:

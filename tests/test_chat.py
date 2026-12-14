@@ -4,6 +4,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from app.bybit_client import BybitError
 from app.chat import MAX_NOTES, ChatStore, build_thread
 from app.main import create_app
 from app.runtime_config import RuntimeConfig
@@ -11,6 +12,12 @@ from conftest import make_scan_settings, make_settings
 from scanner.trends import TrendStore
 
 PASSWORD = "test-secret"
+
+CANDLES = [
+    {"t": 1765500000000, "o": 90000.0, "h": 90500.0, "l": 89800.0, "c": 90200.0, "v": 11.0},
+    {"t": 1765503600000, "o": 90200.0, "h": 90600.0, "l": 90100.0, "c": 90150.0, "v": 7.0},
+    {"t": 1765507200000, "o": 90150.0, "h": 90300.0, "l": 89500.0, "c": 89600.0, "v": 9.0},
+]
 
 
 class FakeClient:
@@ -20,11 +27,22 @@ class FakeClient:
     def get_all_positions(self):
         return []
 
+    def get_klines(self, symbol, interval="60", limit=200):
+        self.kline_call = (symbol, interval, limit)
+        return list(CANDLES)
 
-def build(tmp_path, **settings_overrides):
+
+class DeadMarket(FakeClient):
+    """A client whose market data is unreachable (Bybit down / IP blocked)."""
+
+    def get_klines(self, symbol, interval="60", limit=200):
+        raise BybitError("get_kline failed for BTCUSDT: timeout")
+
+
+def build(tmp_path, client=None, **settings_overrides):
     settings_overrides.setdefault("webhook_secret", PASSWORD)
     settings = make_settings(**settings_overrides)
-    client = FakeClient()
+    client = client or FakeClient()
     runtime = RuntimeConfig(settings, path=str(tmp_path / "cfg.json"), client=client)
     scan_settings = make_scan_settings(
         scan_data_dir=str(tmp_path),
@@ -223,3 +241,69 @@ def test_the_chat_is_marked_memory_only_without_a_volume(tmp_path):
 def test_the_chat_is_persistent_when_a_path_is_configured(tmp_path):
     tc, _, _ = build(tmp_path, chat_path=str(tmp_path / "chat.json"))
     assert tc.get("/api/dashboard/chat").json()["persistent"] is True
+
+
+# ---- the chart ------------------------------------------------------------
+
+
+def test_the_chart_carries_candles_and_the_trend_bands(tmp_path):
+    tc, _, scan_settings = build(tmp_path)
+    seed_trends(scan_settings, [CLOSED, OPENED])
+
+    body = tc.get("/api/dashboard/chat/chart").json()
+
+    # The chat says BTC; Bybit needs the pair.
+    assert body["symbol"] == "BTCUSDT"
+    assert body["chat_symbol"] == "BTC"
+    assert [c["c"] for c in body["candles"]] == [90200.0, 90150.0, 89600.0]
+    assert body["last"] == 89600.0
+    assert body["error"] is None
+    assert body["interval"] == "60"
+    assert body["interval_label"] == "1h"
+    # Bands are the same rows the thread lists, oldest first, open one has no end.
+    assert [t["bias"] for t in body["trends"]] == ["bullish", "bearish"]
+    assert body["trends"][0]["from"] == CLOSED["since"]
+    assert body["trends"][1]["to"] is None
+    assert body["timezone"]["label"] == "SAST"
+
+
+def test_the_chart_asks_bybit_for_the_pair_and_range(tmp_path):
+    client = FakeClient()
+    tc, _, _ = build(tmp_path, client=client)
+    tc.get("/api/dashboard/chat/chart?interval=240&limit=120")
+    assert client.kline_call == ("BTCUSDT", "240", 120)
+
+
+def test_the_chart_ignores_an_unknown_interval(tmp_path):
+    tc, _, _ = build(tmp_path)
+    body = tc.get("/api/dashboard/chat/chart?interval=7").json()
+    assert body["interval"] == "60"
+
+
+def test_the_chart_needs_a_session(tmp_path):
+    tc, _, _ = build(tmp_path)
+    tc.cookies.clear()
+    assert tc.get("/api/dashboard/chat/chart").status_code == 401
+
+
+def test_the_chart_refuses_a_symbol_without_a_chat(tmp_path):
+    tc, _, _ = build(tmp_path)
+    resp = tc.get("/api/dashboard/chat/chart?symbol=AMD")
+    assert resp.status_code == 400
+
+
+def test_a_dead_market_leaves_the_thread_readable(tmp_path):
+    # The chart is decoration: Bybit being down must not blank the thread, so the
+    # endpoint reports the failure in the payload instead of raising.
+    tc, _, scan_settings = build(tmp_path, client=DeadMarket())
+    seed_trends(scan_settings, [CLOSED])
+
+    resp = tc.get("/api/dashboard/chat/chart")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["candles"] == []
+    assert "timeout" in body["error"]
+    assert [t["bias"] for t in body["trends"]] == ["bullish"]
+    assert tc.get("/api/dashboard/chat").json()["messages"]
+

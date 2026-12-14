@@ -212,6 +212,15 @@ disagree with the scan section above it; only your notes are stored. `CHAT_SYMBO
 which assets appear — `BTC` by default, `BTC,ETHUSDT` for a few, empty for every monitored
 asset.
 
+**The price chart above the thread** is the coin's own candles, not the bot's numbers: real
+Bybit klines (1h / 4h / 1d, ~200 bars) drawn inline on a canvas, with every recorded trend
+interval shaded over it — green **Bull**, red **Bear**, grey **Flat**, a dashed divider at each
+flip, and a blue line at the last price. So "the bot said Bear here" can be read straight
+against what price actually did, the way you would on TradingView, without leaving the page or
+loading a chart library. Times on the axis are in `TZ_NAME`. The candles come from the public
+`GET /api/dashboard/chat/chart` endpoint (cached 45 s per symbol/interval) — if Bybit is
+unreachable the thread still renders and the card says "chart unavailable" rather than failing.
+
 **In Telegram, optionally** (one forum topic per symbol): set `TELEGRAM_CHAT_ID` to the forum
 group (the one you would name `TKTradingView`), add the bot as an admin, and the same threads
 are mirrored there — the topic opens with the history and gains one message per flip.

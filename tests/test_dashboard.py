@@ -61,6 +61,15 @@ def test_dashboard_page_served(tmp_path):
     assert "tradingTrack" in resp.text
 
 
+def test_dashboard_page_ships_the_chat_chart(tmp_path):
+    """The chart is inline canvas code: dropping any piece leaves a dead card."""
+    tc, _ = build_app(tmp_path / "cfg.json")
+    page = tc.get("/dashboard").text
+    assert 'id="chatChart"' in page
+    assert "/api/dashboard/chat/chart" in page
+    assert "drawChart" in page
+
+
 def test_dashboard_page_is_not_heuristically_cached(tmp_path):
     """Without this header a browser keeps its old copy for hours after a deploy.
 

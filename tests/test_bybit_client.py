@@ -64,6 +64,17 @@ class FakeSession:
         self.calls.append(("get_open_orders", kwargs))
         return self._ok({"list": self.open_orders})
 
+    # Bybit sends klines newest first as [start, open, high, low, close, volume].
+    klines = [
+        ["1765507200000", "90150", "90300", "89500", "89600", "9", "800000"],
+        ["1765503600000", "90200", "90600", "90100", "90150", "7", "600000"],
+        ["1765500000000", "90000", "90500", "89800", "90200", "11", "900000"],
+    ]
+
+    def get_kline(self, **kwargs):
+        self.calls.append(("get_kline", kwargs))
+        return self._ok({"list": list(self.klines)})
+
 
 def make_client(retcode=0, **settings_overrides):
     settings = make_settings(**settings_overrides)
@@ -552,3 +563,52 @@ def test_close_position_carries_the_pair_label():
     _, params = client.session.calls[-1]
     assert params["orderLinkId"].startswith("tkk_btc-scalp_")
     assert params["reduceOnly"] is True
+
+
+# ---- candles (the dashboard chart) ----------------------------------------
+
+
+def test_klines_come_back_oldest_first_as_numbers():
+    client = make_client()
+    candles = client.get_klines("BTCUSDT", "60", 3)
+
+    # Bybit lists newest first; a chart must start at the left edge in time.
+    assert [c["t"] for c in candles] == [1765500000000, 1765503600000, 1765507200000]
+    assert candles[0] == {"t": 1765500000000, "o": 90000.0, "h": 90500.0,
+                          "l": 89800.0, "c": 90200.0, "v": 11.0}
+
+
+def test_klines_are_cached_so_a_refresh_is_not_a_request_each():
+    client = make_client()
+    client.get_klines("BTCUSDT", "60", 3)
+    client.get_klines("BTCUSDT", "60", 3)
+
+    assert [name for name, _ in client.session.calls] == ["get_kline"]
+
+
+def test_klines_ask_bybit_for_the_requested_range():
+    client = make_client()
+    client.get_klines("BTCUSDT", "240", 120)
+
+    _, params = client.session.calls[-1]
+    assert params == {"category": "linear", "symbol": "BTCUSDT",
+                      "interval": "240", "limit": 120}
+
+
+def test_klines_skip_a_row_that_is_not_numeric():
+    client = make_client()
+    client.session.klines = [["bogus", "1", "2", "0", "1", "0"], client.session.klines[0]]
+
+    candles = client.get_klines("BTCUSDT", "60", 3)
+    assert len(candles) == 1
+
+
+def test_a_kline_failure_is_a_bybit_error():
+    client = make_client()
+
+    def boom(**kwargs):
+        raise RuntimeError("network down")
+
+    client.session.get_kline = boom
+    with pytest.raises(BybitError, match="get_kline failed"):
+        client.get_klines("BTCUSDT")
