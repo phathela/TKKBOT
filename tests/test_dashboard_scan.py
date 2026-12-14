@@ -86,6 +86,9 @@ def test_no_scan_yet_is_a_state_not_an_error(tmp_path):
     assert body["configured"] is True
     assert body["missing"] == []
     assert body["scan_times_utc"] == ["00:00", "06:00", "12:00", "18:00"]
+    # The schedule stays UTC; the browser renders it in the display zone, which
+    # is why the zone travels with this payload rather than only with /state.
+    assert body["timezone"]["label"] == "SAST"
     assert body["next_run"]
     assert body["scan_running"] is False
 

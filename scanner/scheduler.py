@@ -84,7 +84,7 @@ def main() -> int:  # pragma: no cover - long-running entry point
     from .run import _setup_logging
 
     settings = get_scan_settings()
-    _setup_logging(settings.log_level)
+    _setup_logging(settings.log_level, settings.tz_name)
     stop = threading.Event()
     logger.info("Scanner scheduler running in the foreground (Ctrl-C to stop)")
     ScanLoop(settings, stop_event=stop).start()

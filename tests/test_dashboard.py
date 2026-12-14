@@ -335,3 +335,23 @@ def test_the_alert_log_never_carries_the_secret(tmp_path):
     assert PASSWORD not in tc.get("/api/dashboard/state").text
 
 
+# ---- the display zone -----------------------------------------------------
+
+
+def test_state_tells_the_browser_which_zone_to_format_in(tmp_path):
+    tc, _ = build_app(tmp_path / "cfg.json")
+    login(tc)
+    assert tc.get("/api/dashboard/state").json()["timezone"] == {
+        "name": "Africa/Johannesburg",
+        "label": "SAST",
+        "offset_minutes": 120,
+    }
+
+
+def test_the_display_zone_follows_tz_name(tmp_path):
+    tc, _ = build_app(tmp_path / "cfg.json", tz_name="UTC")
+    login(tc)
+    assert tc.get("/api/dashboard/state").json()["timezone"]["label"] == "UTC"
+
+
+

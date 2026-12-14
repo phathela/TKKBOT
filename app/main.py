@@ -16,6 +16,7 @@ from .dedupe import AlertDedupe
 from .logger import setup_logging
 from .runtime_config import RuntimeConfig
 from .safety import Cooldown, SafetyError
+from .timeutil import describe as describe_timezone, iso_local
 from scanner.api import create_opportunities_router
 from scanner.config import ScanSettings
 from scanner.scheduler import start_if_enabled
@@ -31,7 +32,7 @@ def create_app(
 ) -> FastAPI:
     """Application factory. ``client``/``runtime`` are injectable so tests can mock them."""
     settings = settings or get_settings()
-    setup_logging(settings.log_level)
+    setup_logging(settings.log_level, settings.tz_name)
     client = client or BybitClient(settings)
     cooldown = Cooldown(settings.cooldown_seconds)
     runtime = runtime or RuntimeConfig(settings, client=client)
@@ -41,7 +42,7 @@ def create_app(
     alerts = AlertLog()
     _log_guardrails(settings, dedupe)
 
-    app = FastAPI(title="TKKBOT", version="1.2.0")
+    app = FastAPI(title="TKKBOT", version="1.3.0")
 
     @app.get("/")
     def root():
@@ -79,12 +80,20 @@ def create_app(
             # touching Railway's log. Truncated, and never carries the secret.
             "last_alert": _last_alert(alerts),
             "version": app.version,
+            # Stored values stay UTC; these two are the same instant rendered the
+            # way the operator reads a clock (SAST by default).
+            "timezone": describe_timezone(settings.tz_name),
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp_local": iso_local(tz_name=settings.tz_name),
         }
 
     app.include_router(
         create_dashboard_router(
-            settings, client, runtime, scan_settings=scan_settings, alerts=alerts
+            settings,
+            client,
+            runtime,
+            scan_settings=scan_settings,
+            alerts=alerts,
         )
     )
     # Market scanner: read-only, informational, and entirely outside the

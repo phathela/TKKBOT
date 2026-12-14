@@ -73,6 +73,11 @@ class Settings(BaseSettings):
     # Optional explicit location for the remembered alert ids. Empty = derive it
     # from TKKBOT_CONFIG_PATH, so it lands on the same volume as the settings.
     alert_ids_path: str = ""
+    # The zone timestamps are *shown* in — dashboard, Telegram, logs. Stored
+    # values stay UTC, so this changes presentation only. Defaults to South
+    # African Standard Time (UTC+2, no daylight saving); an unknown name falls
+    # back to UTC rather than failing the boot.
+    tz_name: str = "Africa/Johannesburg"
     log_level: str = "INFO"
     port: int = 8000
 

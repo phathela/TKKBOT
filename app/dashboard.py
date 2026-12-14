@@ -22,6 +22,7 @@ from scanner.dashboard_view import ScanDashboard
 from .bybit_client import BybitClient, BybitError
 from .config import Settings
 from .runtime_config import ConfigError, RuntimeConfig
+from .timeutil import describe as describe_timezone
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,9 @@ def create_dashboard_router(
         payload = runtime.to_dict()
         payload["testnet"] = settings.bybit_testnet
         payload["coin"] = "USDT"
+        # Everything the browser formats (scan times, trend boundaries, alert
+        # history) uses this zone, so the page and the log agree.
+        payload["timezone"] = describe_timezone(settings.tz_name)
         # Why recent alerts were refused. TradingView only ever says "400 Bad
         # Request", so without this the reason is only in Railway's log.
         payload["last_alerts"] = alerts.recent(5) if alerts is not None else []
@@ -149,7 +153,11 @@ def create_dashboard_router(
         trading state. It is deliberately separate from ``/state`` for the same
         reason ``alert-template`` is — that poll runs every 10 s.
         """
-        return scans.snapshot()
+        snapshot = scans.snapshot()
+        # The scan renders before the state poll has necessarily landed, so the
+        # zone travels with this payload too.
+        snapshot["timezone"] = describe_timezone(settings.tz_name)
+        return snapshot
 
     @router.post("/api/dashboard/config", dependencies=[Depends(require_session)])
     def update_config(payload: dict = Body(...)):

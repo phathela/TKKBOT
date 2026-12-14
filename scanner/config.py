@@ -92,6 +92,10 @@ class ScanSettings(BaseSettings):
 
     # --- Behaviour ---
     log_level: str = "INFO"
+    # The zone timestamps are shown in (Telegram, cron logs). Stored values and
+    # SCAN_TIMES_UTC stay UTC — this only changes presentation. Read from the same
+    # TZ_NAME variable as the web app so the two agree.
+    tz_name: str = "Africa/Johannesburg"
 
     # ---- derived helpers -------------------------------------------------
 

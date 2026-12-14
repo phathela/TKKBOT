@@ -164,11 +164,15 @@ A bias alone says nothing about whether it turned an hour ago or three weeks ago
 symbol on the page — **BTC as the anchor plus the ten ranked rows** — carries its boundary:
 
 ```
-BTC   trend  turned Bear 11.12.2026 12:00 UTC · 3 scans
+BTC   trend  turned Bear 11.12.2026 14:00 SAST · 3 scans
       ▸ 5 previous trends
-        01.12.2026 10:00 UTC → 11.12.2026 12:00 UTC · Bull · 41 scans
-        27.11.2026 18:00 UTC → 01.12.2026 10:00 UTC · Bear · 16 scans
+        01.12.2026 12:00 SAST → 11.12.2026 14:00 SAST · Bull · 41 scans
+        27.11.2026 20:00 SAST → 01.12.2026 12:00 SAST · Bear · 16 scans
 ```
+
+Times are shown in the zone set by `TZ_NAME` — **SAST (UTC+2) by default** — and every stamp
+carries its label so a reader never has to guess which clock they are looking at. Stored values
+stay UTC; only the rendering changes.
 
 The intervals live in `trend_history.json` beside the scan store (`/data` on Railway), written
 atomically, newest interval first-class and the open one never pruned. Twenty intervals are
@@ -185,8 +189,8 @@ them above the rankings where they belong:
 
 ```
 🔄 Trend changes
-   BTC: Bull → Bear at 11.12.2026 12:00 UTC
-   AMD: Bear → Bull at 11.12.2026 12:00 UTC
+   BTC: Bull → Bear at 11.12.2026 14:00 SAST
+   AMD: Bear → Bull at 11.12.2026 14:00 SAST
 ```
 BTC is listed first (it anchors everything else) and the block is capped at ten symbols.
 
@@ -275,7 +279,7 @@ app/
                       close, alert-template, opportunities)
   static/dashboard.html  Self-contained dashboard front-end (no build step)
 scanner/              Informational market scanner: providers, scoring, LLM, storage, API
-tests/                pytest suite (449 tests)
+tests/                pytest suite (461 tests)
 Procfile           web: uvicorn app.main:app --port $PORT
 runtime.txt        Python 3.12
 railway.json       Railway deploy config (healthcheck on /health)
@@ -399,8 +403,28 @@ to memory-only and logs a warning at boot.
 | `COOLDOWN_SECONDS` | `5` | In-memory debounce for a repeated signal |
 | `ALERT_DEDUPE_SECONDS` | `900` | How long an alert's `id` is remembered **on disk**, so a replay cannot trade twice across a restart/redeploy |
 | `TKKBOT_ALERT_IDS_PATH` | *(none)* | Where those ids live. Empty → beside `TKKBOT_CONFIG_PATH` (same volume) |
+| `TZ_NAME` | `Africa/Johannesburg` | The zone timestamps are **shown** in — dashboard, Telegram, logs. SAST by default (UTC+2, no DST); `UTC` to revert. An unknown name falls back to UTC |
 | `LOG_LEVEL` | `INFO` | `DEBUG` for more detail |
 | `PORT` | `8000` | Railway injects this automatically |
+
+### Times and timezones
+
+Everything TKKBOT **stores** is UTC: an ISO instant with an offset is unambiguous, survives a
+redeploy, and compares correctly across the web app, the cron scanner and the archive. What you
+**read** is your own clock, converted in one place (`app/timeutil.py`) and always labelled:
+
+| Where | Looks like |
+|---|---|
+| Dashboard pills, alert history | `14:00 SAST` |
+| Dashboard trend boundaries, scan stamp | `11.12.2026 14:00 SAST` |
+| Telegram header and trend changes | `11.12.2026 14:00 SAST` |
+| Log lines (Railway) | `2026-12-11 14:00:00 SAST` |
+| `GET /status` | `timestamp` stays UTC; `timestamp_local` is `…+02:00`, `timezone` names the zone |
+
+The scan **schedule** is still configured in UTC (`SCAN_TIMES_UTC`), because that is what a
+scheduler should be pinned to; the dashboard shows those slots converted (`00:00, 06:00, 12:00,
+18:00 UTC` displays as `02:00, 08:00, 14:00, 20:00 SAST`).
+
 
 ### Sizing, and why `MAX_QTY_PER_ORDER` is off
 

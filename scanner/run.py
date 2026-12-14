@@ -92,7 +92,10 @@ class Scanner:
             trend_changes = _safe_record_trends(self.settings, store, result)
             if notify:
                 text = notifier.build_message(
-                    result, previous, trend_changes=trend_changes
+                    result,
+                    previous,
+                    trend_changes=trend_changes,
+                    tz_name=self.settings.tz_name,
                 )
                 notifier.send_message(
                     text,
@@ -569,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     settings = get_scan_settings()
-    _setup_logging(settings.log_level)
+    _setup_logging(settings.log_level, settings.tz_name)
     try:
         result = Scanner(settings).run(
             dry_run=args.dry_run, notify=not args.no_telegram
@@ -613,11 +616,18 @@ def _summary(result: ScanResult) -> str:
     return "\n".join(lines)
 
 
-def _setup_logging(level: str) -> None:
+def _setup_logging(level: str, tz_name: str | None = None) -> None:
+    # Same formatter as the web app, so a cron log line and a dashboard row show
+    # the same wall clock and both say which zone it is.
+    from app.logger import ZonedFormatter
+
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(
+        ZonedFormatter("%(asctime)s %(levelname)s [%(name)s] %(message)s", tz_name)
+    )
     logging.basicConfig(
         level=getattr(logging, level.upper(), logging.INFO),
-        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
-        stream=sys.stdout,
+        handlers=[handler],
         force=True,
     )
     # httpx logs full request URLs, and some providers put the API key in the
