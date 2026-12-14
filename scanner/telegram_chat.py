@@ -224,8 +224,15 @@ def flip_text(
     lines = [
         f"\N{ANTICLOCKWISE DOWNWARDS AND UPWARDS OPEN CIRCLE ARROWS} {symbol} turned "
         f"{_word(current.get('bias'))} — {stamp(current.get('since'), tz_name)}",
-        f"From: {_word(current.get('came_from'))} since {stamp(previous.get('since'), tz_name)}",
     ]
+    # The price the call was made at: without it "turned Bear" cannot be checked
+    # against the chart later.
+    turned_at = _price_text(current.get("price"))
+    if turned_at:
+        lines.append(f"At: {turned_at}")
+    lines.append(
+        f"From: {_word(current.get('came_from'))} since {stamp(previous.get('since'), tz_name)}"
+    )
     result = _performance(previous, current)
     if result:
         lines.append(f"That {_word(previous.get('bias'))} call: {result}")
@@ -250,10 +257,16 @@ def history_text(
 
     current = intervals[-1]
     closed = [i for i in intervals if i.get("until")][-previous:]
+    now_line = (
+        f"Now: {_word(current.get('bias'))} since {stamp(current.get('since'), tz_name)}"
+        f" ({_scans(current)} scan{'' if _scans(current) == 1 else 's'})"
+    )
+    started_at = _price_text(current.get("price"))
+    if started_at:
+        now_line += f" · from {started_at}"
     lines = [
         f"\N{CHART WITH UPWARDS TREND} {symbol} — trend log",
-        f"Now: {_word(current.get('bias'))} since {stamp(current.get('since'), tz_name)}"
-        f" ({_scans(current)} scan{'' if _scans(current) == 1 else 's'})",
+        now_line,
     ]
     if closed:
         lines.append("")
@@ -269,12 +282,31 @@ def history_text(
 
 
 def _interval_line(interval: dict, tz_name: str | None) -> str:
-    """One scan's trend as a single line: when it ran, what it was, how long it held."""
+    """One scan's trend as a single line: when it ran, what it was, at what price."""
     scans = _scans(interval)
-    return (
+    line = (
         f"{stamp(interval.get('since'), tz_name)} → {stamp(interval.get('until'), tz_name)}"
         f" · {_word(interval.get('bias'))} · {scans} scan{'' if scans == 1 else 's'}"
     )
+    price = _price_text(interval.get("price"))
+    return f"{line} · from {price}" if price else line
+
+
+def _price_text(value) -> str | None:
+    """The exact price, printed exactly as the dashboard thread prints it.
+
+    Kept here rather than imported from ``app.chat`` because the scanner is a
+    standalone subsystem that must not depend on the web app; the two are held
+    together by a test that compares their output.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number <= 0:
+        return None
+    places = 2 if number >= 1000 else (4 if number >= 1 else 6)
+    return f"${number:,.{places}f}"
 
 
 def _performance(previous: dict, current: dict) -> str | None:

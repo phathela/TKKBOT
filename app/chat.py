@@ -35,6 +35,21 @@ def bias_word(bias) -> str:
     return _WORDS.get(str(bias or "").lower(), str(bias or "?"))
 
 
+def price_text(value) -> str | None:
+    """The exact price, printed the way the dashboard prints every other price.
+
+    A trend row says when the bot turned Bull or Bear; this says *at what price*,
+    which is the number you compare against the chart. Two decimals over $1 (BTC,
+    ETH), four under it, six for the sub-dollar alts — the same rule the browser
+    uses, so the chart chip and the thread line can be read against each other.
+    """
+    number = _price(value)
+    if number is None:
+        return None
+    places = 2 if number >= 1000 else (4 if number >= 1 else 6)
+    return f"${number:,.{places}f}"
+
+
 class ChatStore:
     """Notes keyed by symbol, in one atomically written JSON file."""
 
@@ -155,6 +170,11 @@ def build_thread(
                 f"Now: {bias_word(interval.get('bias'))} since "
                 f"{stamp(interval.get('since'), tz_name)} · {scans} scan{'' if scans == 1 else 's'}"
             )
+        # Where the trend started, in the same units as the chart above it.
+        start_price = _price(interval.get("price"))
+        printed = price_text(start_price)
+        if printed:
+            text += f" · from {printed}"
         move = _move(interval, intervals, index, latest_price)
         rows.append(
             {
@@ -164,6 +184,7 @@ def build_thread(
                 "bias": interval.get("bias"),
                 "from": interval.get("came_from"),
                 "scans": scans,
+                "price": start_price,
                 "move_pct": move,
                 "text": text,
             }

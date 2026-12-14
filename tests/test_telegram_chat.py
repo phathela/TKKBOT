@@ -212,9 +212,38 @@ def test_a_flip_carries_the_timestamp_and_how_the_old_call_did():
     text = flip_text("BTC", history["BTC"], "2026-12-11T14:00:00+00:00")
 
     assert "BTC turned Bull — 11.12.2026 16:00 SAST" in text
+    assert "At: $94.0000" in text          # the level the Bull call was made at
     assert "From: Bear since 01.12.2026 14:00 SAST" in text
     # 10 days, and the Bear call was down 6% when it ended.
     assert "That Bear call: ran 10d 2h · price -6.0%" in text
+
+
+def test_a_flip_without_a_price_omits_the_level():
+    history = {
+        "BTC": entry(
+            interval("bearish", "2026-12-01T12:00:00+00:00", "2026-12-11T14:00:00+00:00"),
+            interval("bullish", "2026-12-11T14:00:00+00:00", None, came_from="bearish"),
+        )
+    }
+    text = flip_text("BTC", history["BTC"], "2026-12-11T14:00:00+00:00")
+    assert "At:" not in text
+
+
+def test_a_history_line_shows_the_price_the_trend_started_at():
+    history = {
+        "BTC": entry(
+            interval("bearish", "2026-12-01T12:00:00+00:00", "2026-12-11T14:00:00+00:00",
+                     scans=12, price=90120.5),
+            interval("bullish", "2026-12-11T14:00:00+00:00", None, scans=3,
+                     price=89500.0, came_from="bearish"),
+        )
+    }
+
+    text = history_text("BTC", history["BTC"])
+
+    assert ("01.12.2026 14:00 SAST → 11.12.2026 16:00 SAST · Bear · 12 scans"
+            " · from $90,120.50") in text
+    assert "Now: Bull since 11.12.2026 16:00 SAST (3 scans) · from $89,500.00" in text
 
 
 def test_an_unchanged_trend_posts_nothing():

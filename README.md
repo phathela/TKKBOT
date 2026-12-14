@@ -215,11 +215,14 @@ asset.
 **The price chart above the thread** is the coin's own candles, not the bot's numbers: real
 Bybit klines (1h / 4h / 1d, ~200 bars) drawn inline on a canvas, with every recorded trend
 interval shaded over it — green **Bull**, red **Bear**, grey **Flat**, a dashed divider at each
-flip, and a blue line at the last price. So "the bot said Bear here" can be read straight
-against what price actually did, the way you would on TradingView, without leaving the page or
-loading a chart library. Times on the axis are in `TZ_NAME`. The candles come from the public
-`GET /api/dashboard/chat/chart` endpoint (cached 45 s per symbol/interval) — if Bybit is
-unreachable the thread still renders and the card says "chart unavailable" rather than failing.
+flip, and a blue line at the last price. Each band is labelled with the **exact price it started
+at** (`Bear · $89,410.00`) and a dot marks that level on the candles, so "the bot said Bear here"
+can be read against what price actually did, the way you would on TradingView, without leaving
+the page or loading a chart library. Times on the axis are in `TZ_NAME`. The candles come from
+the public `GET /api/dashboard/chat/chart` endpoint (cached 45 s per symbol/interval) — if Bybit
+is unreachable the thread still renders and the card says "chart unavailable" rather than
+failing. A trend that started before the visible window keeps its price in the band label; only
+the dot is dropped, because the level is outside the plotted range.
 
 **In Telegram, optionally** (one forum topic per symbol): set `TELEGRAM_CHAT_ID` to the forum
 group (the one you would name `TKTradingView`), add the bot as an admin, and the same threads
@@ -234,14 +237,14 @@ The opening message, exactly as it arrives:
 
 ```
 📈 BTC — trend log
-Now: Bear since 13.12.2026 20:03 SAST (2 scans)
+Now: Bear since 13.12.2026 20:03 SAST (2 scans) · from $89,410.00
 
 Previous 5 scans, newest first:
-12.12.2026 08:03 SAST → 13.12.2026 20:03 SAST · Bull · 6 scans
-12.12.2026 02:03 SAST → 12.12.2026 08:03 SAST · Flat · 1 scan
-10.12.2026 08:03 SAST → 12.12.2026 02:03 SAST · Bear · 7 scans
-10.12.2026 02:03 SAST → 10.12.2026 08:03 SAST · Flat · 1 scan
-09.12.2026 20:03 SAST → 10.12.2026 02:03 SAST · Bull · 1 scan
+12.12.2026 08:03 SAST → 13.12.2026 20:03 SAST · Bull · 6 scans · from $87,020.50
+12.12.2026 02:03 SAST → 12.12.2026 08:03 SAST · Flat · 1 scan · from $86,910.00
+10.12.2026 08:03 SAST → 12.12.2026 02:03 SAST · Bear · 7 scans · from $91,240.00
+10.12.2026 02:03 SAST → 10.12.2026 08:03 SAST · Flat · 1 scan · from $90,880.00
+09.12.2026 20:03 SAST → 10.12.2026 02:03 SAST · Bull · 1 scan · from $90,150.00
 
 Reply with your own notes — the bot posts every change here.
 ```
@@ -250,9 +253,14 @@ and each later flip:
 
 ```
 🔄 BTC turned Bear — 13.12.2026 20:03 SAST
+At: $89,410.00
 From: Bull since 12.12.2026 08:03 SAST
 That Bull call: ran 1d 12h · price -4.8%
 ```
+
+The `from`/`At` price is the level the call was made at, printed with the same rule the
+dashboard uses (`$89,410.00` over $1, `$0.017075` for the sub-dollar alts). It is what makes a
+call checkable: "Bear from $89,410" can be squared against the chart instead of argued about.
 
 That last line is the point: it turns the trend log into a record of how each call is fairing,
 which is what you refine the tool against. Reply in any topic with your own notes — the bot

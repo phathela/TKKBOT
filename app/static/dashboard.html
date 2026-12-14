@@ -305,8 +305,10 @@
       <div class="secthd">
         <h2>Asset chats</h2>
         <p class="sub">One thread per asset. The bot writes each Bull/Bear change — plotted
-           with its dates and how the move went — and you can add your own notes. Trend rows
-           are read from the scan history, so this always matches the scan above.</p>
+           with its dates, the exact price it started from, and how the move went — and
+           you can add your own notes. The chart shades each trend over the candles, so a
+           call can be read against the tape. Trend rows are read from the scan history,
+           so this always matches the scan above.</p>
       </div>
 
       <div class="card">
@@ -1076,7 +1078,8 @@ function renderChartChrome() {
     ? "Chart unavailable: " + d.error
     : !n ? "No candles in this range yet."
     : `${n} × ${d.interval_label || "1h"} candles · last ${fmtScanPrice(d.last)} · `
-      + `${bands} trend band${bands === 1 ? "" : "s"} · times in ${TZ.label}`;
+      + `${bands} trend band${bands === 1 ? "" : "s"}, each marked at its start price · `
+      + `times in ${TZ.label}`;
 }
 
 function chartTick(ms) {
@@ -1151,7 +1154,7 @@ function drawChart() {
     if (xb - xa < 0.5) continue;
     ctx.fillStyle = style.fill;
     ctx.fillRect(xa, padT, xb - xa, plotH);
-    drawn.push({ xa, xb, style });
+    drawn.push({ xa, xb, style, price: Number(tr.price) });
   }
   ctx.restore();
 
@@ -1206,13 +1209,35 @@ function drawChart() {
     ctx.lineTo(Math.round(band.xa) + 0.5, padT + plotH);
     ctx.stroke();
     ctx.restore();
-    if (band.xb - band.xa < 30) continue;
-    const w = ctx.measureText(band.style.word).width + 10;
+    // The band is labelled with the exact price it started at, so the number is
+    // there even when that price is outside this window and cannot be marked.
+    const started = Number(band.price);
+    const chip = (Number.isFinite(started) && started > 0)
+      ? `${band.style.word} · ${fmtScanPrice(started)}`
+      : band.style.word;
+    const w = ctx.measureText(chip).width + 10;
+    if (band.xb - band.xa < w + 8) continue;          // no room, no label
     if (band.xa + w + 4 > padL + plotW) continue;
     ctx.fillStyle = "rgba(15,17,21,.78)";
     ctx.fillRect(band.xa + 3, padT + 3, w, 14);
     ctx.fillStyle = band.style.line;
-    ctx.fillText(band.style.word, band.xa + 8, padT + 10);
+    ctx.fillText(chip, band.xa + 8, padT + 10);
+  }
+
+  // ---- the level each trend started at: a dot on the price itself, so a call
+  // can be checked against the tape and not just read as a date.
+  for (const band of drawn) {
+    const p = band.price;
+    if (!Number.isFinite(p) || p <= 0) continue;
+    const y = yAt(p);
+    if (y < padT + 1 || y > padT + plotH - 1) continue;  // level is off this window
+    ctx.beginPath();
+    ctx.arc(band.xa, y, 3, 0, Math.PI * 2);
+    ctx.fillStyle = band.style.line;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(15,17,21,.9)";
+    ctx.stroke();
   }
 
   // ---- last price

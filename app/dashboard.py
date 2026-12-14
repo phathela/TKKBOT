@@ -380,7 +380,11 @@ def _pair_symbol(symbol: str) -> str:
 
 
 def _chart_trends(entry: dict | None) -> list[dict]:
-    """Trend intervals in chart order, oldest first, for the price overlay."""
+    """Trend intervals in chart order, oldest first, for the price overlay.
+
+    ``price`` is the price recorded at the interval's start — the level the chart
+    marks where the band begins, so "Bear started here" is a number, not a guess.
+    """
     rows = []
     for interval in (entry or {}).get("intervals") or []:
         if not isinstance(interval, dict):
@@ -393,9 +397,18 @@ def _chart_trends(entry: dict | None) -> list[dict]:
                 "from": str(since),
                 "to": str(interval["until"]) if interval.get("until") else None,
                 "bias": str(interval.get("bias") or "flat"),
+                "price": _positive_price(interval.get("price")),
             }
         )
     return rows
+
+
+def _positive_price(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
 
 
 def _latest_price(record: dict, symbol: str) -> float | None:
