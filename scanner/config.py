@@ -54,6 +54,10 @@ class ScanSettings(BaseSettings):
     # must be a supergroup with Topics enabled, and the bot an admin with 'Manage
     # Topics'; otherwise the bot logs it and skips, leaving the digest untouched.
     telegram_topics_enabled: bool = True
+    # Which assets get a topic, comma separated. BTC only to start with, while the
+    # message format settles; empty = every monitored asset (the anchor and all
+    # ranked rows), which is up to eleven topics.
+    telegram_chat_symbols: str = "BTC"
     # Where the symbol -> topic id map lives. Empty = beside the scan store.
     telegram_topics_path: str = ""
 
@@ -160,6 +164,13 @@ class ScanSettings(BaseSettings):
     def telegram_topics_file(self) -> Path:
         return Path(self.telegram_topics_path) if self.telegram_topics_path \
             else self.data_dir() / "telegram_topics.json"
+
+    def chat_symbols(self) -> set[str] | None:
+        """Symbols that get a chat topic; ``None`` means every monitored asset."""
+        raw = (self.telegram_chat_symbols or "").strip()
+        if not raw:
+            return None
+        return {part.strip().upper() for part in raw.split(",") if part.strip()}
 
     def scoring_weights_file(self) -> Path:
         return Path(self.scoring_weights_path) if self.scoring_weights_path \

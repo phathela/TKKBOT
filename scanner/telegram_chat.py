@@ -28,6 +28,7 @@ from pathlib import Path
 from app.timeutil import parse, stamp
 
 from .providers.base import HttpClient, ProviderError
+from .trends import PREVIOUS
 
 logger = logging.getLogger(__name__)
 
@@ -231,8 +232,15 @@ def flip_text(
     return "\n".join(lines)
 
 
-def history_text(symbol: str, entry: dict | None, tz_name: str | None = None) -> str:
-    """The opening message of a new topic: what this asset's bias has already done."""
+def history_text(
+    symbol: str, entry: dict | None, tz_name: str | None = None, previous: int = PREVIOUS
+) -> str:
+    """The opening message of a new topic: the current trend and the scans behind it.
+
+    Deliberately shaped like one line per scan, newest first, in the same form the
+    dashboard uses — ``12.12.2026 08:03 SAST → 13.12.2026 20:03 SAST · Bull · 6
+    scans`` — so the chat and the page can be read against each other.
+    """
     intervals = _intervals(entry)
     if not intervals:
         return (
@@ -241,24 +249,31 @@ def history_text(symbol: str, entry: dict | None, tz_name: str | None = None) ->
         )
 
     current = intervals[-1]
-    closed = [i for i in intervals if i.get("until")]
-    lines = [f"\N{CHART WITH UPWARDS TREND} {symbol} — trend history"]
-    for interval in reversed(closed):
-        lines.append(f"  {_interval_line(interval, tz_name)}")
-    lines.append(
+    closed = [i for i in intervals if i.get("until")][-previous:]
+    lines = [
+        f"\N{CHART WITH UPWARDS TREND} {symbol} — trend log",
         f"Now: {_word(current.get('bias'))} since {stamp(current.get('since'), tz_name)}"
-        f" ({_scans(current)} scan{'' if _scans(current) == 1 else 's'})"
-    )
+        f" ({_scans(current)} scan{'' if _scans(current) == 1 else 's'})",
+    ]
+    if closed:
+        lines.append("")
+        lines.append(f"Previous {len(closed)} scan{'s' if len(closed) != 1 else ''}, newest first:")
+        for interval in reversed(closed):
+            lines.append(_interval_line(interval, tz_name))
+    else:
+        lines.append("")
+        lines.append("No completed scans yet — this is the first trend on record.")
     lines.append("")
     lines.append("Reply with your own notes — the bot posts every change here.")
     return "\n".join(lines)
 
 
 def _interval_line(interval: dict, tz_name: str | None) -> str:
+    """One scan's trend as a single line: when it ran, what it was, how long it held."""
+    scans = _scans(interval)
     return (
-        f"{_word(interval.get('bias')).upper():<4} "
         f"{stamp(interval.get('since'), tz_name)} → {stamp(interval.get('until'), tz_name)}"
-        f" · {_scans(interval)} scan{'' if _scans(interval) == 1 else 's'}"
+        f" · {_word(interval.get('bias'))} · {scans} scan{'' if scans == 1 else 's'}"
     )
 
 

@@ -205,12 +205,40 @@ Two deliberate rules:
 
 Each monitored asset gets its own thread in the Telegram group — one topic per symbol, the
 same shape as TradingView's per-symbol chat, but where the bot can write. Set the group with
-`TELEGRAM_CHAT_ID` (the group you would name `TKTradingView`) and the bot posts:
+`TELEGRAM_CHAT_ID` (the group you would name `TKTradingView`) and the bot posts.
+
+`TELEGRAM_CHAT_SYMBOLS` decides **which** assets get a topic. It defaults to `BTC`, so the chat
+starts with one thread while the format settles; set it to `BTC,ETHUSDT,SOLUSDT` for a chosen
+few, or leave it **empty** for every monitored asset (the anchor plus all ranked rows).
 
 | When | What lands in the topic |
 |---|---|
-| The topic is created | That asset's **trend history**, newest first, so it never opens blank: `BEAR 01.12.2026 14:00 → 11.12.2026 16:00 · 12 scans`, then `Now: Bull since …` |
-| A scan flips the bias | The dated flip **and how the call it replaces actually did**: `BTC turned Bull — 11.12.2026 16:00 SAST` / `From: Bear since 01.12.2026 14:00 SAST` / `That Bear call: ran 10d 2h · price -6.0%` |
+| The topic is created | The current trend and the **last five scans, plotted one per line, newest first** |
+| A scan flips the bias | The dated flip **and how the call it replaces actually did** |
+
+The opening message, exactly as it arrives:
+
+```
+📈 BTC — trend log
+Now: Bear since 13.12.2026 20:03 SAST (2 scans)
+
+Previous 5 scans, newest first:
+12.12.2026 08:03 SAST → 13.12.2026 20:03 SAST · Bull · 6 scans
+12.12.2026 02:03 SAST → 12.12.2026 08:03 SAST · Flat · 1 scan
+10.12.2026 08:03 SAST → 12.12.2026 02:03 SAST · Bear · 7 scans
+10.12.2026 02:03 SAST → 10.12.2026 08:03 SAST · Flat · 1 scan
+09.12.2026 20:03 SAST → 10.12.2026 02:03 SAST · Bull · 1 scan
+
+Reply with your own notes — the bot posts every change here.
+```
+
+and each later flip:
+
+```
+🔄 BTC turned Bear — 13.12.2026 20:03 SAST
+From: Bull since 12.12.2026 08:03 SAST
+That Bull call: ran 1d 12h · price -4.8%
+```
 
 That last line is the point: it turns the trend log into a record of how each call is fairing,
 which is what you refine the tool against. Reply in any topic with your own notes — the bot
@@ -306,7 +334,7 @@ app/
                       close, alert-template, opportunities)
   static/dashboard.html  Self-contained dashboard front-end (no build step)
 scanner/              Informational market scanner: providers, scoring, LLM, storage, API
-tests/                pytest suite (472 tests)
+tests/                pytest suite (477 tests)
 Procfile           web: uvicorn app.main:app --port $PORT
 runtime.txt        Python 3.12
 railway.json       Railway deploy config (healthcheck on /health)

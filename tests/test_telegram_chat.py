@@ -136,11 +136,64 @@ def test_a_new_topic_opens_with_that_assets_history(tmp_path):
     assert post_trends(client, history, ["BTC"], "2026-12-12T00:00:00+00:00") == 1
 
     text = http.sent()[0]["text"]
-    assert "BTC — trend history" in text
-    assert "BEAR 01.12.2026 14:00 SAST → 11.12.2026 16:00 SAST · 12 scans" in text
+    assert "BTC — trend log" in text
+    assert "01.12.2026 14:00 SAST → 11.12.2026 16:00 SAST · Bear · 12 scans" in text
     assert "Now: Bull since 11.12.2026 16:00 SAST (3 scans)" in text
     assert "Reply with your own notes" in text
     assert http.sent()[0]["message_thread_id"] == 101
+
+
+# The exact series from the dashboard, SAST in and SAST out (UTC here; +02:00 shown).
+DASHBOARD_SCANS = [
+    ("2026-12-09T18:03:00+00:00", "2026-12-10T00:03:00+00:00", "bullish", 1),
+    ("2026-12-10T00:03:00+00:00", "2026-12-10T06:03:00+00:00", "neutral", 1),
+    ("2026-12-10T06:03:00+00:00", "2026-12-12T00:03:00+00:00", "bearish", 7),
+    ("2026-12-12T00:03:00+00:00", "2026-12-12T06:03:00+00:00", "neutral", 1),
+    ("2026-12-12T06:03:00+00:00", "2026-12-13T18:03:00+00:00", "bullish", 6),
+]
+
+EXPECTED_LINES = [
+    "12.12.2026 08:03 SAST → 13.12.2026 20:03 SAST · Bull · 6 scans",
+    "12.12.2026 02:03 SAST → 12.12.2026 08:03 SAST · Flat · 1 scan",
+    "10.12.2026 08:03 SAST → 12.12.2026 02:03 SAST · Bear · 7 scans",
+    "10.12.2026 02:03 SAST → 10.12.2026 08:03 SAST · Flat · 1 scan",
+    "09.12.2026 20:03 SAST → 10.12.2026 02:03 SAST · Bull · 1 scan",
+]
+
+
+def dashboard_entry(older=()):
+    """Chronological, as the trend store keeps it: oldest first, open interval last."""
+    intervals = [
+        interval(bias, since, until, scans=scans)
+        for since, until, bias, scans in list(older) + list(DASHBOARD_SCANS)
+    ]
+    intervals.append(
+        interval("bearish", "2026-12-13T18:03:00+00:00", None, scans=2, came_from="bullish")
+    )
+    return {"intervals": intervals}
+
+
+def test_the_history_plots_the_scans_line_for_line_like_the_dashboard():
+    text = history_text("BTC", dashboard_entry())
+    plotted = [line for line in text.splitlines() if "→" in line]
+    assert plotted == EXPECTED_LINES
+
+
+def test_only_the_five_newest_scans_are_plotted():
+    older = [
+        ("2026-12-01T00:03:00+00:00", "2026-12-02T00:03:00+00:00", "bearish", 2),
+        ("2026-12-02T00:03:00+00:00", "2026-12-03T00:03:00+00:00", "bullish", 2),
+        ("2026-12-03T00:03:00+00:00", "2026-12-04T00:03:00+00:00", "bearish", 2),
+    ]
+    text = history_text("BTC", dashboard_entry(older=older))
+    plotted = [line for line in text.splitlines() if "→" in line]
+    assert plotted == EXPECTED_LINES  # the five newest, older ones dropped
+
+
+def test_a_first_ever_trend_says_so():
+    text = history_text("BTC", entry(interval("bullish", "2026-12-13T18:03:00+00:00", None)))
+    assert "No completed scans yet" in text
+    assert "Now: Bull since 13.12.2026 20:03 SAST (1 scan)" in text
 
 
 # ---- flips ----------------------------------------------------------------
@@ -210,8 +263,7 @@ def test_a_send_failure_does_not_raise(tmp_path):
 # ---- wiring through the scan ---------------------------------------------
 
 
-def test_the_scan_posts_to_every_monitored_asset(tmp_path):
-    from scanner.run import _safe_post_to_chats
+def scan_fixture(tmp_path, **overrides):
     from scanner.schemas import AnchorItem, RankedItem, ScanResult
     from scanner.trends import TrendStore
 
@@ -219,6 +271,7 @@ def test_the_scan_posts_to_every_monitored_asset(tmp_path):
         scan_data_dir=str(tmp_path),
         telegram_bot_token=TOKEN,
         telegram_chat_id=GROUP,
+        **overrides,
     )
     TrendStore(settings.trend_history_file()).record(
         [{"symbol": "BTC", "bias": "bearish", "confidence": 50, "price": 100.0},
@@ -233,10 +286,41 @@ def test_the_scan_posts_to_every_monitored_asset(tmp_path):
                           price=100.0, direction_bias="bearish", confidence=50,
                           thesis="Down."),
     )
+    return settings, result
+
+
+def topic_names(http):
+    return [call[1]["name"] for call in http.calls if call[0] == "createForumTopic"]
+
+
+def test_the_chat_starts_with_btc_only(tmp_path):
+    """The default is one topic, for BTC, until the message format settles."""
+    from scanner.run import _safe_post_to_chats
+
+    settings, result = scan_fixture(tmp_path)
     http = FakeHttp()
 
-    assert _safe_post_to_chats(settings, result, http) == 2   # one topic each
-    assert http.methods().count("createForumTopic") == 2
-    assert http.methods().count("sendMessage") == 2
-    names = [call[1]["name"] for call in http.calls if call[0] == "createForumTopic"]
-    assert set(names) == {"BTC", "AMD"}
+    assert _safe_post_to_chats(settings, result, http) == 1
+    assert topic_names(http) == ["BTC"]
+    assert http.methods().count("sendMessage") == 1
+
+
+def test_every_asset_can_be_enabled_with_an_empty_list(tmp_path):
+    from scanner.run import _safe_post_to_chats
+
+    settings, result = scan_fixture(tmp_path, telegram_chat_symbols="")
+    http = FakeHttp()
+
+    assert _safe_post_to_chats(settings, result, http) == 2
+    assert set(topic_names(http)) == {"BTC", "AMD"}
+
+
+def test_an_explicit_list_narrows_the_chats(tmp_path):
+    from scanner.run import _safe_post_to_chats
+
+    settings, result = scan_fixture(tmp_path, telegram_chat_symbols="amd")
+    http = FakeHttp()
+
+    assert _safe_post_to_chats(settings, result, http) == 1
+    assert topic_names(http) == ["AMD"]
+

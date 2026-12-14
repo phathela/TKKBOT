@@ -574,6 +574,10 @@ def _safe_post_to_chats(settings: ScanSettings, result: ScanResult, http) -> int
     try:
         history = TrendStore(settings.trend_history_file()).load()
         symbols = [row["symbol"] for row in trend_observations(result)]
+        # TELEGRAM_CHAT_SYMBOLS narrows this: BTC only until the format settles.
+        wanted = settings.chat_symbols()
+        if wanted is not None:
+            symbols = [symbol for symbol in symbols if symbol in wanted]
         return post_trends(chat, history, symbols, result.created_at)
     except Exception as exc:  # noqa: BLE001 — chat must never kill a scan
         logger.error("Could not post to the per-asset Telegram topics: %s", exc)
