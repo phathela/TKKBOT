@@ -78,12 +78,36 @@ class Settings(BaseSettings):
     # African Standard Time (UTC+2, no daylight saving); an unknown name falls
     # back to UTC rather than failing the boot.
     tz_name: str = "Africa/Johannesburg"
+    # Which assets get a chat thread, comma separated. BTC only to start with;
+    # empty = every monitored asset. The scanner reads the same CHAT_SYMBOLS for
+    # its Telegram topics, so one variable widens both surfaces.
+    chat_symbols: str = "BTC"
+    # Where chat notes are kept. Empty = beside TKKBOT_CONFIG_PATH (same volume).
+    chat_path: str = ""
     log_level: str = "INFO"
     port: int = 8000
 
     @property
     def allowed_symbol_set(self) -> set[str]:
         return {s.strip().upper() for s in self.allowed_symbols.split(",") if s.strip()}
+
+    @property
+    def chat_symbol_set(self) -> set[str] | None:
+        """Symbols that get a chat; ``None`` means every monitored asset."""
+        raw = (self.chat_symbols or "").strip()
+        if not raw:
+            return None
+        return {part.strip().upper() for part in raw.split(",") if part.strip()}
+
+    @property
+    def chat_file(self) -> str:
+        if self.chat_path:
+            return self.chat_path
+        if self.tkkbot_config_path:
+            return os.path.join(
+                os.path.dirname(self.tkkbot_config_path) or ".", "tkkbot_chat.json"
+            )
+        return ""
 
     @property
     def dedupe_path(self) -> str:

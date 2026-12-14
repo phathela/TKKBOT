@@ -308,7 +308,7 @@ def test_the_chat_starts_with_btc_only(tmp_path):
 def test_every_asset_can_be_enabled_with_an_empty_list(tmp_path):
     from scanner.run import _safe_post_to_chats
 
-    settings, result = scan_fixture(tmp_path, telegram_chat_symbols="")
+    settings, result = scan_fixture(tmp_path, chat_symbols="")
     http = FakeHttp()
 
     assert _safe_post_to_chats(settings, result, http) == 2
@@ -318,7 +318,7 @@ def test_every_asset_can_be_enabled_with_an_empty_list(tmp_path):
 def test_an_explicit_list_narrows_the_chats(tmp_path):
     from scanner.run import _safe_post_to_chats
 
-    settings, result = scan_fixture(tmp_path, telegram_chat_symbols="amd")
+    settings, result = scan_fixture(tmp_path, chat_symbols="amd")
     http = FakeHttp()
 
     assert _safe_post_to_chats(settings, result, http) == 1

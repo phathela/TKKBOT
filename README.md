@@ -203,17 +203,22 @@ Two deliberate rules:
 
 ### Per-asset chats
 
-Each monitored asset gets its own thread in the Telegram group — one topic per symbol, the
-same shape as TradingView's per-symbol chat, but where the bot can write. Set the group with
-`TELEGRAM_CHAT_ID` (the group you would name `TKTradingView`) and the bot posts.
+Each monitored asset gets its own thread — the same shape as TradingView's per-symbol chat,
+but where the bot can write and where the history is already loaded.
 
-`TELEGRAM_CHAT_SYMBOLS` decides **which** assets get a topic. It defaults to `BTC`, so the chat
-starts with one thread while the format settles; set it to `BTC,ETHUSDT,SOLUSDT` for a chosen
-few, or leave it **empty** for every monitored asset (the anchor plus all ranked rows).
+**On the dashboard** (`/dashboard` → **Asset chats**): pick an asset, read its thread, add a
+note. The trend rows are **derived from the scan history**, not copied, so this panel can never
+disagree with the scan section above it; only your notes are stored. `CHAT_SYMBOLS` decides
+which assets appear — `BTC` by default, `BTC,ETHUSDT` for a few, empty for every monitored
+asset.
 
-| When | What lands in the topic |
+**In Telegram, optionally** (one forum topic per symbol): set `TELEGRAM_CHAT_ID` to the forum
+group (the one you would name `TKTradingView`), add the bot as an admin, and the same threads
+are mirrored there — the topic opens with the history and gains one message per flip.
+
+| When | What lands in the thread |
 |---|---|
-| The topic is created | The current trend and the **last five scans, plotted one per line, newest first** |
+| The thread opens | The current trend and the **last five scans, plotted one per line, newest first** |
 | A scan flips the bias | The dated flip **and how the call it replaces actually did** |
 
 The opening message, exactly as it arrives:
@@ -334,7 +339,7 @@ app/
                       close, alert-template, opportunities)
   static/dashboard.html  Self-contained dashboard front-end (no build step)
 scanner/              Informational market scanner: providers, scoring, LLM, storage, API
-tests/                pytest suite (477 tests)
+tests/                pytest suite (498 tests)
 Procfile           web: uvicorn app.main:app --port $PORT
 runtime.txt        Python 3.12
 railway.json       Railway deploy config (healthcheck on /health)
@@ -459,6 +464,8 @@ to memory-only and logs a warning at boot.
 | `ALERT_DEDUPE_SECONDS` | `900` | How long an alert's `id` is remembered **on disk**, so a replay cannot trade twice across a restart/redeploy |
 | `TKKBOT_ALERT_IDS_PATH` | *(none)* | Where those ids live. Empty → beside `TKKBOT_CONFIG_PATH` (same volume) |
 | `TZ_NAME` | `Africa/Johannesburg` | The zone timestamps are **shown** in — dashboard, Telegram, logs. SAST by default (UTC+2, no DST); `UTC` to revert. An unknown name falls back to UTC |
+| `CHAT_SYMBOLS` | `BTC` | Which assets get a chat thread, on both the dashboard panel and the Telegram topics. Empty → every monitored asset |
+| `CHAT_PATH` | *(none)* | Where chat notes are stored. Empty → beside `TKKBOT_CONFIG_PATH`; without either they are in memory only |
 | `LOG_LEVEL` | `INFO` | `DEBUG` for more detail |
 | `PORT` | `8000` | Railway injects this automatically |
 

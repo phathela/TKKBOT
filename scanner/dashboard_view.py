@@ -44,6 +44,14 @@ class ScanDashboard:
             self._store = open_store(settings.db_path(), settings.data_dir())
         return self._store
 
+    def latest_record(self) -> dict | None:
+        """The newest stored scan, or ``None``; a read failure is not an error."""
+        try:
+            return self._open_store(self._scan_settings()).latest()
+        except Exception as exc:  # noqa: BLE001 — the caller renders without it
+            logger.warning("Dashboard: scan store unreadable: %s", exc)
+            return None
+
     def snapshot(self) -> dict:
         settings = self._scan_settings()
         snapshot: dict = {

@@ -56,8 +56,9 @@ class ScanSettings(BaseSettings):
     telegram_topics_enabled: bool = True
     # Which assets get a topic, comma separated. BTC only to start with, while the
     # message format settles; empty = every monitored asset (the anchor and all
-    # ranked rows), which is up to eleven topics.
-    telegram_chat_symbols: str = "BTC"
+    # ranked rows), which is up to eleven topics. Same CHAT_SYMBOLS the web app
+    # reads for its chat panel, so one variable widens both surfaces.
+    chat_symbols: str = "BTC"
     # Where the symbol -> topic id map lives. Empty = beside the scan store.
     telegram_topics_path: str = ""
 
@@ -165,9 +166,9 @@ class ScanSettings(BaseSettings):
         return Path(self.telegram_topics_path) if self.telegram_topics_path \
             else self.data_dir() / "telegram_topics.json"
 
-    def chat_symbols(self) -> set[str] | None:
+    def chat_symbols_wanted(self) -> set[str] | None:
         """Symbols that get a chat topic; ``None`` means every monitored asset."""
-        raw = (self.telegram_chat_symbols or "").strip()
+        raw = (self.chat_symbols or "").strip()
         if not raw:
             return None
         return {part.strip().upper() for part in raw.split(",") if part.strip()}

@@ -1,0 +1,225 @@
+"""Per-asset chat: derived trend rows, stored notes, and the API around them."""
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.chat import MAX_NOTES, ChatStore, build_thread
+from app.main import create_app
+from app.runtime_config import RuntimeConfig
+from conftest import make_scan_settings, make_settings
+from scanner.trends import TrendStore
+
+PASSWORD = "test-secret"
+
+
+class FakeClient:
+    def get_balance(self, coin="USDT"):
+        return 100.0
+
+    def get_all_positions(self):
+        return []
+
+
+def build(tmp_path, **settings_overrides):
+    settings_overrides.setdefault("webhook_secret", PASSWORD)
+    settings = make_settings(**settings_overrides)
+    client = FakeClient()
+    runtime = RuntimeConfig(settings, path=str(tmp_path / "cfg.json"), client=client)
+    scan_settings = make_scan_settings(
+        scan_data_dir=str(tmp_path),
+        scan_db_path=str(tmp_path / "scans.db"),
+    )
+    app = create_app(
+        settings=settings, client=client, runtime=runtime, scan_settings=scan_settings
+    )
+    tc = TestClient(app)
+    assert tc.post("/dashboard/login", json={"password": PASSWORD}).status_code == 200
+    return tc, settings, scan_settings
+
+
+def seed_trends(scan_settings, intervals, symbol="BTC"):
+    TrendStore(scan_settings.trend_history_file()).save({symbol: {"intervals": intervals}})
+
+
+def seed_history(scan_settings, mapping):
+    """Write several symbols at once — TrendStore.save replaces the whole file."""
+    TrendStore(scan_settings.trend_history_file()).save(
+        {symbol: {"intervals": intervals} for symbol, intervals in mapping.items()}
+    )
+
+
+# ---- the store ------------------------------------------------------------
+
+
+def test_a_note_round_trips_through_the_file(tmp_path):
+    path = tmp_path / "chat.json"
+    note = ChatStore(path).post("btc", "watching 60k")
+
+    assert note["text"] == "watching 60k"
+    assert ChatStore(path).notes("BTC")[0]["text"] == "watching 60k"
+
+
+def test_notes_are_kept_per_symbol(tmp_path):
+    store = ChatStore(tmp_path / "chat.json")
+    store.post("BTC", "one")
+    store.post("AMD", "two")
+    assert [n["text"] for n in store.notes("BTC")] == ["one"]
+    assert [n["text"] for n in store.notes("amd")] == ["two"]
+
+
+def test_an_empty_note_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        ChatStore(tmp_path / "chat.json").post("BTC", "   ")
+
+
+def test_a_note_without_a_symbol_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        ChatStore(tmp_path / "chat.json").post("", "hello")
+
+
+def test_old_notes_are_trimmed(tmp_path):
+    store = ChatStore(tmp_path / "chat.json", max_notes=3)
+    for i in range(5):
+        store.post("BTC", f"n{i}")
+    assert [n["text"] for n in store.notes("BTC")] == ["n2", "n3", "n4"]
+
+
+def test_a_corrupt_file_starts_empty_rather_than_raising(tmp_path):
+    path = tmp_path / "chat.json"
+    path.write_text("not json", encoding="utf-8")
+    store = ChatStore(path)
+    assert store.notes("BTC") == []
+    store.post("BTC", "still works")
+    assert "BTC" in json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_no_path_means_memory_only(tmp_path):
+    store = ChatStore(None)
+    assert store.persistent is False
+    store.post("BTC", "held in memory")
+    assert store.notes("BTC")[0]["text"] == "held in memory"
+
+
+# ---- the thread -----------------------------------------------------------
+
+
+CLOSED = {"bias": "bullish", "since": "2026-12-12T06:03:00+00:00",
+          "until": "2026-12-13T18:03:00+00:00", "scans": 6, "price": 0.100}
+OPENED = {"bias": "bearish", "since": "2026-12-13T18:03:00+00:00", "until": None,
+          "scans": 2, "price": 0.090, "came_from": "bullish"}
+
+
+def test_a_thread_plots_each_trend_in_sast():
+    thread = build_thread("BTC", {"intervals": [CLOSED, OPENED]})
+    trend_rows = [row for row in thread if row["kind"] == "trend"]
+    assert trend_rows[0]["text"] == (
+        "12.12.2026 08:03 SAST → 13.12.2026 20:03 SAST · Bull · 6 scans"
+    )
+    assert trend_rows[1]["text"] == "Now: Bear since 13.12.2026 20:03 SAST · 2 scans"
+    assert trend_rows[1]["open"] is True
+
+
+def test_a_closed_trend_carries_the_move_it_made():
+    thread = build_thread("BTC", {"intervals": [CLOSED, OPENED]})
+    # 0.100 -> 0.090 is the price at which the Bull ended.
+    assert thread[0]["move_pct"] == pytest.approx(-10.0)
+
+
+def test_the_open_trend_takes_its_move_from_the_latest_scan():
+    thread = build_thread(
+        "BTC", {"intervals": [CLOSED, OPENED]}, latest_price=0.0945
+    )
+    assert thread[1]["move_pct"] == pytest.approx(5.0)
+
+
+def test_a_move_is_unknown_without_prices():
+    bare = dict(CLOSED)
+    bare.pop("price")
+    thread = build_thread("BTC", {"intervals": [bare, {**OPENED, "price": None}]})
+    assert thread[0]["move_pct"] is None
+
+
+def test_notes_are_merged_in_time_order():
+    notes = [
+        {"at": "2026-12-12T00:00:00+00:00", "author": "you", "text": "early"},
+        {"at": "2026-12-14T00:00:00+00:00", "author": "you", "text": "late"},
+    ]
+    thread = build_thread("BTC", {"intervals": [CLOSED, OPENED]}, notes)
+    # Sorted by when each row happened: the note from the 12th opens the thread,
+    # both trends are stamped the 13th, the note from the 14th closes it.
+    assert [row["kind"] for row in thread] == ["note", "trend", "trend", "note"]
+    assert thread[0]["text"] == "early"
+    assert thread[-1]["text"] == "late"
+
+
+def test_an_empty_history_is_an_empty_thread():
+    assert build_thread("BTC", None) == []
+    assert build_thread("BTC", {"intervals": []}, []) == []
+
+
+# ---- the API --------------------------------------------------------------
+
+
+def test_the_chat_needs_a_session(tmp_path):
+    tc, _, _ = build(tmp_path)
+    tc.cookies.clear()
+    assert tc.get("/api/dashboard/chat").status_code == 401
+    assert tc.post("/api/dashboard/chat", json={"symbol": "BTC", "text": "x"}).status_code == 401
+
+
+def test_the_chat_starts_with_btc_and_reports_its_thread(tmp_path):
+    tc, _, scan_settings = build(tmp_path)
+    seed_trends(scan_settings, [CLOSED, OPENED])
+
+    body = tc.get("/api/dashboard/chat").json()
+
+    assert body["symbol"] == "BTC"
+    assert body["symbols"] == ["BTC"]
+    assert body["messages"][0]["text"].startswith("12.12.2026 08:03 SAST")
+    assert body["messages"][-1]["text"].startswith("Now: Bear")
+
+
+def test_a_note_is_posted_and_reads_back_in_the_thread(tmp_path):
+    tc, _, scan_settings = build(tmp_path)
+    seed_trends(scan_settings, [CLOSED])
+
+    assert tc.post("/api/dashboard/chat",
+                   json={"symbol": "BTC", "text": "watching the retest"}).status_code == 200
+
+    messages = tc.get("/api/dashboard/chat").json()["messages"]
+    assert messages[-1]["kind"] == "note"
+    assert messages[-1]["text"] == "watching the retest"
+
+
+def test_an_empty_note_is_refused_by_the_api(tmp_path):
+    tc, _, _ = build(tmp_path)
+    resp = tc.post("/api/dashboard/chat", json={"symbol": "BTC", "text": "  "})
+    assert resp.status_code == 400
+
+
+def test_a_symbol_without_a_chat_is_refused(tmp_path):
+    tc, _, _ = build(tmp_path)
+    resp = tc.get("/api/dashboard/chat?symbol=AMD")
+    assert resp.status_code == 400
+    assert "BTC" in resp.json()["detail"]
+
+
+def test_chat_symbols_widens_the_list(tmp_path):
+    tc, _, scan_settings = build(tmp_path, chat_symbols="BTC,AMD")
+    seed_history(scan_settings, {"BTC": [CLOSED], "AMD": [CLOSED]})
+
+    body = tc.get("/api/dashboard/chat?symbol=AMD").json()
+    assert body["symbols"] == ["AMD", "BTC"]
+    assert body["symbol"] == "AMD"
+
+
+def test_the_chat_is_marked_memory_only_without_a_volume(tmp_path):
+    # No TKKBOT_CONFIG_PATH and no CHAT_PATH in make_settings.
+    tc, _, _ = build(tmp_path)
+    assert tc.get("/api/dashboard/chat").json()["persistent"] is False
+
+
+def test_the_chat_is_persistent_when_a_path_is_configured(tmp_path):
+    tc, _, _ = build(tmp_path, chat_path=str(tmp_path / "chat.json"))
+    assert tc.get("/api/dashboard/chat").json()["persistent"] is True

@@ -16,10 +16,12 @@ from pathlib import Path
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 
-from scanner.config import ScanSettings
+from scanner.config import ScanSettings, get_scan_settings
 from scanner.dashboard_view import ScanDashboard
+from scanner.trends import TrendStore
 
 from .bybit_client import BybitClient, BybitError
+from .chat import ChatStore, build_thread
 from .config import Settings
 from .runtime_config import ConfigError, RuntimeConfig
 from .timeutil import describe as describe_timezone
@@ -65,11 +67,73 @@ def create_dashboard_router(
     # Read-only view of the market scanner. Its own routes need X-API-Key; this
     # one rides the session cookie so the browser never holds that key.
     scans = ScanDashboard(scan_settings)
+    # Per-asset chat: derived trend rows plus the notes you write. Notes are the
+    # only thing stored, so the thread can never drift from the scan page.
+    scan_cfg = scan_settings or get_scan_settings()
+    chat_store = ChatStore(settings.chat_file or None)
+
+    def chat_symbols() -> list[str]:
+        """Assets with a chat: the trend history, narrowed by CHAT_SYMBOLS."""
+        wanted = settings.chat_symbol_set
+        try:
+            known = sorted(TrendStore(scan_cfg.trend_history_file()).load())
+        except Exception:  # noqa: BLE001 — a chat list must not 500 the page
+            known = []
+        if wanted is not None:
+            known = [symbol for symbol in known if symbol in wanted]
+        return known or sorted(wanted or {"BTC"})
+
+    def trend_entry(symbol: str) -> dict | None:
+        try:
+            return TrendStore(scan_cfg.trend_history_file()).load().get(symbol)
+        except Exception:  # noqa: BLE001
+            return None
 
     def require_session(request: Request) -> None:
         value = request.cookies.get(_COOKIE)
         if not value or not _valid_session(secret, value):
             raise HTTPException(status_code=401, detail="Not signed in")
+
+    @router.get("/api/dashboard/chat", dependencies=[Depends(require_session)])
+    def chat(symbol: str = "BTC", limit: int = 200):
+        """One asset's thread: its trend rows and your notes, oldest first."""
+        symbols = chat_symbols()
+        chosen = (symbol or symbols[0]).strip().upper()
+        if chosen not in symbols:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{chosen} has no chat. Monitored: {', '.join(symbols)}",
+            )
+        record = scans.latest_record() or {}
+        messages = build_thread(
+            chosen,
+            trend_entry(chosen),
+            chat_store.notes(chosen),
+            settings.tz_name,
+            _latest_price(record, chosen),
+        )
+        return {
+            "symbol": chosen,
+            "symbols": symbols,
+            "messages": messages[-max(1, min(int(limit), 500)):],
+            "persistent": chat_store.persistent,
+        }
+
+    @router.post("/api/dashboard/chat", dependencies=[Depends(require_session)])
+    def post_chat(payload: dict = Body(...)):
+        symbols = chat_symbols()
+        chosen = str(payload.get("symbol") or "").strip().upper()
+        if chosen not in symbols:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{chosen} has no chat. Monitored: {', '.join(symbols)}",
+            )
+        try:
+            note = chat_store.post(chosen, str(payload.get("text") or ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "note": note, "persistent": chat_store.persistent}
+
 
     @router.get("/dashboard")
     def page():
@@ -249,3 +313,19 @@ def _webhook_url(request: Request, settings: Settings) -> str:
         if base.startswith("http://") and not _PRIVATE_HOST_RE.match(host):
             base = "https://" + base[len("http://"):]
     return f"{base}/webhook/tradingview"
+
+
+def _latest_price(record: dict, symbol: str) -> float | None:
+    """The price of ``symbol`` in the newest scan, for the open trend's move."""
+    anchor = record.get("anchor") or {}
+    rows = ([anchor] if anchor else []) + list(record.get("items") or [])
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("symbol") or "").strip().upper() != symbol:
+            continue
+        try:
+            return float(row.get("price"))
+        except (TypeError, ValueError):
+            return None
+    return None

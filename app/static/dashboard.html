@@ -137,6 +137,29 @@
   .scanrow .trendprev{margin-top:2px}
   .scanrow .th{font-size:12.5px;margin-top:6px}
   .scanrow details{margin-top:6px;font-size:12px;color:var(--muted)}
+
+  /* asset chats */
+  .chatsyms{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+  .chatsyms button{padding:6px 12px;font-size:12px;border-radius:999px;background:transparent;
+                   border:1px solid var(--border);color:var(--text);font-weight:600}
+  .chatsyms button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+  .chatthread{max-height:420px;overflow-y:auto;border:1px solid var(--border);
+              border-radius:10px;background:var(--bg);padding:10px;margin-bottom:10px}
+  .chatthread:empty{display:none}
+  .chatmsg{font-size:13px;margin-bottom:10px;line-height:1.45}
+  .chatmsg .meta{font-size:10.5px;color:var(--muted);text-transform:uppercase;
+                 letter-spacing:.04em;margin-bottom:2px}
+  .chatmsg.trend{color:var(--muted)}
+  .chatmsg.trend .mono{font-variant-numeric:tabular-nums}
+  .chatmsg.trend.now{color:var(--text);border-left:2px solid var(--accent);padding-left:8px}
+  .chatmsg .mv{font-variant-numeric:tabular-nums;font-weight:700;margin-left:6px}
+  .chatmsg .mv.up{color:var(--good)} .chatmsg .mv.down{color:var(--bad)}
+  .chatmsg.note{background:var(--panel2);border:1px solid var(--border);border-radius:10px;
+                padding:8px 10px;color:var(--text)}
+  .chatcompose{margin-top:0}
+  .chatcompose input{flex:1}
+  .chatcompose button{flex:0 0 auto}
+  .chatempty{color:var(--muted);font-size:13px;padding:6px 2px}
   .scanrow summary{cursor:pointer}
   .scanrow ul{margin:4px 0 0 16px;padding:0}
   .scanhist{font-size:12px;color:var(--muted);margin-top:10px}
@@ -266,6 +289,27 @@
 
     <section class="sect">
       <div class="secthd">
+        <h2>Asset chats</h2>
+        <p class="sub">One thread per asset. The bot writes each Bull/Bear change — plotted
+           with its dates and how the move went — and you can add your own notes. Trend rows
+           are read from the scan history, so this always matches the scan above.</p>
+      </div>
+
+      <div class="card">
+        <div class="chatsyms" id="chatSymbols"></div>
+        <div class="chatthread" id="chatThread"></div>
+        <div class="row chatcompose">
+          <input type="text" id="chatInput" maxlength="2000" autocomplete="off"
+                 placeholder="Add a note to this thread…">
+          <button id="chatSend">Post</button>
+        </div>
+        <div class="error" id="chatErr"></div>
+        <p class="hint" id="chatHint"></p>
+      </div>
+    </section>
+
+    <section class="sect">
+      <div class="secthd">
         <h2>Your trades</h2>
         <p class="sub">Every trade below runs on the one bot above. Give each one a name and a
            qty, then copy its alert into TradingView.</p>
@@ -357,6 +401,7 @@ function showApp(reload = true) {
   startLiveRefresh();
   refreshScan();
   startScanRefresh();
+  loadChat();
 }
 
 /* ---------- state rendering ---------- */
@@ -882,6 +927,86 @@ function stopScanRefresh() {
   if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
 }
 
+/* ---------- asset chats ----------
+   Trend rows are derived server-side from the scan history, so this thread can
+   never disagree with the scan panel above it. Only your notes are stored. */
+let chatSymbol = null, chatLoading = false;
+
+function biasWordJs(bias) {
+  return bias === "bullish" ? "Bull" : bias === "bearish" ? "Bear" : "Flat";
+}
+
+async function loadChat(symbol) {
+  if (chatLoading) return;
+  chatLoading = true;
+  try {
+    const q = symbol ? "?symbol=" + encodeURIComponent(symbol) : "";
+    renderChat(await api("/api/dashboard/chat" + q));
+  } catch (e) {
+    if (e.message === "auth") return;
+    $("chatErr").textContent = "Could not load the chat: " + describeErr(e);
+  } finally {
+    chatLoading = false;
+  }
+}
+
+function renderChat(data) {
+  $("chatErr").textContent = "";
+  chatSymbol = data.symbol;
+  $("chatSymbols").innerHTML = (data.symbols || []).map(s =>
+    `<button data-chat="${esc(s)}" class="${s === data.symbol ? "on" : ""}">${esc(s)}</button>`
+  ).join("");
+  $("chatSymbols").querySelectorAll("[data-chat]").forEach(b =>
+    b.onclick = () => loadChat(b.dataset.chat));
+
+  const rows = data.messages || [];
+  const thread = $("chatThread");
+  if (!rows.length) {
+    thread.innerHTML = `<p class="chatempty">No trend recorded for ${esc(data.symbol)} yet —
+      it appears here after the next scan.</p>`;
+  } else {
+    thread.innerHTML = rows.map(chatMsgHtml).join("");
+    thread.scrollTop = thread.scrollHeight;
+  }
+  $("chatHint").textContent = data.persistent
+    ? "Notes are stored on the volume and survive a redeploy."
+    : "Notes are in memory only — set TKKBOT_CONFIG_PATH to keep them.";
+}
+
+function chatMsgHtml(m) {
+  if (m.kind === "note") {
+    return `<div class="chatmsg note">
+      <div class="meta">${esc(m.author || "you")} · ${esc(fmtClock(m.at))}</div>
+      ${esc(m.text)}</div>`;
+  }
+  const move = (m.move_pct === null || m.move_pct === undefined) ? ""
+    : `<span class="mv ${m.move_pct >= 0 ? "up" : "down"}">`
+      + `${m.move_pct > 0 ? "+" : ""}${Number(m.move_pct).toFixed(2)}%</span>`;
+  const meta = (m.open ? "now" : "change")
+    + (m.from ? " · from " + esc(biasWordJs(m.from)) : "");
+  return `<div class="chatmsg trend${m.open ? " now" : ""}">
+    <div class="meta">${meta}</div>
+    <span class="mono">${esc(m.text)}</span>${move}</div>`;
+}
+
+async function postChat() {
+  const text = $("chatInput").value.trim();
+  if (!text || !chatSymbol) return;
+  $("chatErr").textContent = "";
+  try {
+    await api("/api/dashboard/chat", {
+      method: "POST", body: JSON.stringify({ symbol: chatSymbol, text }),
+    });
+    $("chatInput").value = "";
+    await loadChat(chatSymbol);
+  } catch (e) {
+    if (e.message !== "auth") $("chatErr").textContent = e.message;
+  }
+}
+
+$("chatSend").onclick = postChat;
+$("chatInput").addEventListener("keydown", e => { if (e.key === "Enter") postChat(); });
+
 /* ---------- actions ---------- */
 // Auto-refresh keeps the live block (wallet, banners, position rows, hint)
 // current, every ~10 s, without touching the risk fields — so a setting the user
@@ -999,7 +1124,7 @@ $("loginBtn").onclick = async () => {
 };
 $("pwd").addEventListener("keydown", e => { if (e.key === "Enter") $("loginBtn").click(); });
 $("logoutBtn").onclick = async () => { try { await api("/dashboard/logout", {method:"POST", body:"{}"}); } catch(e){} location.reload(); };
-$("refreshBtn").onclick = () => { refresh(); refreshScan(); };
+$("refreshBtn").onclick = () => { refresh(); refreshScan(); loadChat(chatSymbol); };
 
 $("tradingTrack").onclick = async () => {
   const cur = state.data || {};

@@ -574,8 +574,8 @@ def _safe_post_to_chats(settings: ScanSettings, result: ScanResult, http) -> int
     try:
         history = TrendStore(settings.trend_history_file()).load()
         symbols = [row["symbol"] for row in trend_observations(result)]
-        # TELEGRAM_CHAT_SYMBOLS narrows this: BTC only until the format settles.
-        wanted = settings.chat_symbols()
+        # CHAT_SYMBOLS narrows this: BTC only until the format settles.
+        wanted = settings.chat_symbols_wanted()
         if wanted is not None:
             symbols = [symbol for symbol in symbols if symbol in wanted]
         return post_trends(chat, history, symbols, result.created_at)

@@ -42,7 +42,7 @@ def create_app(
     alerts = AlertLog()
     _log_guardrails(settings, dedupe)
 
-    app = FastAPI(title="TKKBOT", version="1.5.0")
+    app = FastAPI(title="TKKBOT", version="1.6.0")
 
     @app.get("/")
     def root():
