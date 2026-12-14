@@ -201,6 +201,33 @@ Two deliberate rules:
   `last_seen` records the last scan that actually saw it, because a trend did not "end"
   merely because the asset fell out of the top ten for a day.
 
+### Per-asset chats
+
+Each monitored asset gets its own thread in the Telegram group — one topic per symbol, the
+same shape as TradingView's per-symbol chat, but where the bot can write. Set the group with
+`TELEGRAM_CHAT_ID` (the group you would name `TKTradingView`) and the bot posts:
+
+| When | What lands in the topic |
+|---|---|
+| The topic is created | That asset's **trend history**, newest first, so it never opens blank: `BEAR 01.12.2026 14:00 → 11.12.2026 16:00 · 12 scans`, then `Now: Bull since …` |
+| A scan flips the bias | The dated flip **and how the call it replaces actually did**: `BTC turned Bull — 11.12.2026 16:00 SAST` / `From: Bear since 01.12.2026 14:00 SAST` / `That Bear call: ran 10d 2h · price -6.0%` |
+
+That last line is the point: it turns the trend log into a record of how each call is fairing,
+which is what you refine the tool against. Reply in any topic with your own notes — the bot
+never reads replies, so they stay yours.
+
+**Setup (once):**
+
+1. The group must be a **supergroup** with **Topics** enabled (Group settings → Topics).
+2. Add the bot as an **admin** with *Manage Topics*.
+3. Set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and leave `TELEGRAM_TOPICS_ENABLED=true`.
+
+Without (1) and (2) Telegram refuses `createForumTopic`. The bot then logs **one** actionable
+warning per scan and posts nothing to the chats — it does not dump eleven messages into the
+main chat, and the normal scan digest still arrives. The symbol → topic map is kept in
+`telegram_topics.json` on the volume, so topics are created once and reused after a redeploy.
+
+
 
 US market hours are respected: outside Mon–Fri 09:30–16:00 New York time the stock rows are
 flagged stale, but crypto is still scanned. Every provider has a timeout, retries with
@@ -279,7 +306,7 @@ app/
                       close, alert-template, opportunities)
   static/dashboard.html  Self-contained dashboard front-end (no build step)
 scanner/              Informational market scanner: providers, scoring, LLM, storage, API
-tests/                pytest suite (461 tests)
+tests/                pytest suite (472 tests)
 Procfile           web: uvicorn app.main:app --port $PORT
 runtime.txt        Python 3.12
 railway.json       Railway deploy config (healthcheck on /health)

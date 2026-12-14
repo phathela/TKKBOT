@@ -50,6 +50,12 @@ class ScanSettings(BaseSettings):
     # --- Delivery ---
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    # One forum topic per monitored asset — the chat behind each trend. The group
+    # must be a supergroup with Topics enabled, and the bot an admin with 'Manage
+    # Topics'; otherwise the bot logs it and skips, leaving the digest untouched.
+    telegram_topics_enabled: bool = True
+    # Where the symbol -> topic id map lives. Empty = beside the scan store.
+    telegram_topics_path: str = ""
 
     # --- Scheduling / API ---
     scan_times_utc: str = "00:00,06:00,12:00,18:00"
@@ -150,6 +156,10 @@ class ScanSettings(BaseSettings):
     def trend_history_file(self) -> Path:
         return Path(self.trend_history_path) if self.trend_history_path \
             else self.data_dir() / "trend_history.json"
+
+    def telegram_topics_file(self) -> Path:
+        return Path(self.telegram_topics_path) if self.telegram_topics_path \
+            else self.data_dir() / "telegram_topics.json"
 
     def scoring_weights_file(self) -> Path:
         return Path(self.scoring_weights_path) if self.scoring_weights_path \

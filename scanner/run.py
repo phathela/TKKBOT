@@ -46,6 +46,7 @@ from .trends import (
     changes_at,
     observations_from_record,
 )
+from .telegram_chat import TelegramChat, post_trends
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,9 @@ class Scanner:
             # Telegram message, where a direction flip is the most useful line.
             trend_changes = _safe_record_trends(self.settings, store, result)
             if notify:
+                # Per-asset topics first: the digest below is the summary, these are
+                # the threads you actually go back and read.
+                _safe_post_to_chats(self.settings, result, self._client())
                 text = notifier.build_message(
                     result,
                     previous,
@@ -541,6 +545,39 @@ def _safe_record_trends(
     except Exception as exc:  # noqa: BLE001 — history must never kill a scan
         logger.error("Could not record trend history: %s", exc)
         return []
+
+
+def build_chat(settings: ScanSettings, http) -> TelegramChat | None:
+    """The per-asset chat client, or ``None`` when Telegram is not configured."""
+    if not (settings.telegram_bot_token and settings.telegram_chat_id):
+        return None
+    if not settings.telegram_topics_enabled:
+        return None
+    return TelegramChat(
+        http,
+        token=settings.telegram_bot_token,
+        chat_id=settings.telegram_chat_id,
+        topics_path=settings.telegram_topics_file(),
+        tz_name=settings.tz_name,
+    )
+
+
+def _safe_post_to_chats(settings: ScanSettings, result: ScanResult, http) -> int:
+    """Open a topic per asset and post its history or its newest flip.
+
+    Never raises: a chat that is misconfigured, rate limited or unreachable must
+    not cost the scan that already succeeded.
+    """
+    chat = build_chat(settings, http)
+    if chat is None:
+        return 0
+    try:
+        history = TrendStore(settings.trend_history_file()).load()
+        symbols = [row["symbol"] for row in trend_observations(result)]
+        return post_trends(chat, history, symbols, result.created_at)
+    except Exception as exc:  # noqa: BLE001 — chat must never kill a scan
+        logger.error("Could not post to the per-asset Telegram topics: %s", exc)
+        return 0
 
 
 def _load_fixture(name: str) -> list[dict]:
