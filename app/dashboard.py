@@ -370,8 +370,13 @@ def _webhook_url(request: Request, settings: Settings) -> str:
 
 
 def _pair_symbol(symbol: str) -> str:
-    """The Bybit pair behind a chat symbol (the chat says ``BTC``, Bybit ``BTCUSDT``)."""
-    return symbol if symbol.endswith("USDT") else f"{symbol}USDT"
+    """The Bybit pair behind a chat symbol (the chat says ``BTC``, Bybit ``BTCUSDT``).
+
+    TradingView writes perpetuals as ``BTCUSDT.P``; that suffix is not part of the
+    instrument name, so it is dropped before the quote currency is appended.
+    """
+    base = symbol.split(".")[0].strip().upper()
+    return base if base.endswith("USDT") else f"{base}USDT"
 
 
 def _chart_trends(entry: dict | None) -> list[dict]:

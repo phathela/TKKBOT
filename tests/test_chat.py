@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.bybit_client import BybitError
 from app.chat import MAX_NOTES, ChatStore, build_thread
+from app.dashboard import _pair_symbol
 from app.main import create_app
 from app.runtime_config import RuntimeConfig
 from conftest import make_scan_settings, make_settings
@@ -290,6 +291,16 @@ def test_the_chart_refuses_a_symbol_without_a_chat(tmp_path):
     tc, _, _ = build(tmp_path)
     resp = tc.get("/api/dashboard/chat/chart?symbol=AMD")
     assert resp.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "chat_symbol,pair",
+    [("BTC", "BTCUSDT"), ("BTCUSDT", "BTCUSDT"),
+     ("BTCUSDT.P", "BTCUSDT"), ("IRYS.P", "IRYSUSDT"), ("eth", "ETHUSDT")],
+)
+def test_a_chat_symbol_maps_to_its_bybit_pair(chat_symbol, pair):
+    # A TradingView-style ".P" must not become "BTCUSDT.PUSDT".
+    assert _pair_symbol(chat_symbol) == pair
 
 
 def test_a_dead_market_leaves_the_thread_readable(tmp_path):
